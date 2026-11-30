@@ -297,12 +297,8 @@ class TokenTrackerApi {
     };
     final uid = _session?.userId;
     if (uid != null) params['user_id'] = uid;
-    final root = config.base.replaceAll(RegExp(r'/+$'), '');
-    final url = config.isOfficial
-        ? Uri.parse('$root/tokentracker-leaderboard')
-            .replace(queryParameters: params)
-        : Uri.parse(config.functionsUrl('tokentracker-leaderboard'))
-            .replace(queryParameters: params);
+    final url = Uri.parse(config.functionsUrl('tokentracker-leaderboard'))
+        .replace(queryParameters: params);
     final res = await _client.get(url, headers: _baseHeaders());
     return LeaderboardData.fromJson(_decodeOk(res));
   }
