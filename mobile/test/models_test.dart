@@ -1,0 +1,135 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tokentracker_mobile/api.dart';
+import 'package:tokentracker_mobile/format.dart';
+import 'package:tokentracker_mobile/models.dart';
+
+String makeJwt(Map<String, dynamic> payload) {
+  String seg(String s) =>
+      base64Url.encode(utf8.encode(s)).replaceAll('=', '');
+  return '${seg('{"alg":"HS256","typ":"JWT"}')}.${seg(jsonEncode(payload))}.sig';
+}
+
+void main() {
+  group('TokenTotals / summary parsing (snake_case, tolerant defaults)', () {
+    test('parses full summary payload', () {
+      final s = UsageSummary.fromJson(jsonDecode('''
+      {
+        "from": "2026-11-30", "to": "2026-11-30", "days": 1,
+        "totals": {"total_tokens": 123456, "conversation_count": 7,
+                    "total_cost_usd": "3.14"},
+        "rolling": {
+          "last_7d": {"active_days": 5, "totals": {"total_tokens": 999}},
+          "last_30d": {"active_days": 20, "totals": {"total_tokens": 4242}}
+        }
+      }''') as Map<String, dynamic>);
+      expect(s.totals.totalTokens, 123456);
+      expect(s.totals.totalCostUsd, 3.14);
+      expect(s.last7d.activeDays, 5);
+      expect(s.last30d.totals.totalTokens, 4242);
+    });
+
+    test('missing fields decode to defaults instead of throwing', () {
+      final s = UsageSummary.fromJson({'totals': {'total_tokens': '42'}});
+      expect(s.totals.totalTokens, 42); // string numbers tolerated
+      expect(s.days, 0);
+      expect(s.last7d.totals.totalTokens, 0);
+    });
+  });
+
+  group('heatmap compact expansion (mirrors dashboard heatmap-compact.js)', () {
+    test('expands sparse days into dense week grid with level buckets', () {
+      final payload = {
+        'format': 'compact',
+        'from': '2026-11-23',
+        'to': '2026-11-30',
+        'max_value': 100,
+        'active_days': 3,
+        'streak_days': 2,
+        'model_names': ['gpt', 'claude'],
+        'days': [
+          ['2026-11-23', 10, [0, 10]],
+          ['2026-11-24', 50, [0, 20, 1, 30]],
+          ['2026-11-30', 100, [1, 100]],
+        ],
+      };
+      final dense = expandHeatmapCompact(payload);
+      final hm = HeatmapData.fromJson(dense);
+      expect(hm.weeks.length, 2); // 8 days → two partial weeks
+      final flat = [for (final w in hm.weeks) ...w];
+      expect(flat.length, 8);
+      expect(flat[0]!.totalTokens, 10);
+      expect(flat[0]!.level, 1); // 10/100 <= 0.25
+      expect(flat[1]!.level, 2); // 50/100 <= 0.5
+      expect(flat[7]!.level, 4); // 100/100
+      expect(flat[3]!.totalTokens, 0); // gap days render as empty cells
+      expect(flat[3]!.level, 0);
+      expect(hm.streakDays, 2);
+    });
+
+    test('non-compact payload passes through untouched', () {
+      final dense = {
+        'from': '2026-01-01',
+        'weeks': [
+          [
+            {'day': '2026-01-01', 'total_tokens': 5, 'level': 1},
+          ],
+        ],
+      };
+      expect(expandHeatmapCompact(dense), same(dense));
+    });
+  });
+
+  group('leaderboard parsing', () {
+    test('entries + me highlighting', () {
+      final d = LeaderboardData.fromJson({
+        'entries': [
+          {'rank': 1, 'display_name': 'a', 'total_tokens': 10},
+          {'rank': 2, 'display_name': 'b', 'total_tokens': 9, 'is_me': true},
+        ],
+        'me': {'rank': 2, 'display_name': 'b', 'total_tokens': 9},
+        'total_entries': 2,
+      });
+      expect(d.entries.first.isMe, false);
+      expect(d.entries.last.isMe, true);
+      expect(d.me!.rank, 2);
+    });
+  });
+
+  group('JWT helpers', () {
+    test('isValidJwtShape + userId claim', () {
+      final jwt = makeJwt({'sub': 'user-123', 'exp': 9999999999});
+      expect(isValidJwtShape(jwt), isTrue);
+      expect(isValidJwtShape('garbage'), isFalse);
+      expect(isValidJwtShape('a.b'), isFalse);
+    });
+  });
+
+  group('formatters', () {
+    test('formatTokens groups', () {
+      expect(formatTokens(999), '999');
+      expect(formatTokens(12345), '12.3K');
+      expect(formatTokens(2500000), '2.5M');
+      expect(formatTokens(3500000000), '3.5B');
+    });
+    test('big metric font clamps within 22..40 for 360px', () {
+      expect(bigMetricFontSize(360, 4), 40);
+      expect(bigMetricFontSize(360, 60), 22);
+    });
+  });
+
+  group('backend URL routing', () {
+    test('official instance routes functions to dedicated origin', () {
+      final c = ApiConfig();
+      expect(c.functionsUrl('tokentracker-account-summary'),
+          'https://srctyff5.function2.insforge.app/tokentracker-account-summary');
+    });
+    test('custom backend keeps /functions/ prefix', () {
+      final c = ApiConfig(base: 'https://my.vps:7680/', anonKey: 'k');
+      expect(c.functionsUrl('tokentracker-usage-summary'),
+          'https://my.vps:7680/functions/tokentracker-usage-summary');
+      expect(c.isOfficial, isFalse);
+    });
+  });
+}

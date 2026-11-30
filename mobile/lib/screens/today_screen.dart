@@ -1,0 +1,248 @@
+import 'package:flutter/material.dart';
+
+import '../format.dart';
+import '../main.dart';
+import '../models.dart';
+import '../state.dart';
+import '../theme.dart';
+
+/// "今日" tab — glance surface: today's tokens / cost, then tap-to-expand
+/// provider & model breakdown (per PRODUCT.md: secondary detail deferred).
+class TodayScreen extends StatefulWidget {
+  const TodayScreen({super.key, required this.controller});
+  final AppController controller;
+
+  @override
+  State<TodayScreen> createState() => _TodayScreenState();
+}
+
+class _TodayScreenState extends State<TodayScreen> {
+  UsageSummary? _today;
+  ModelBreakdown? _breakdown;
+  Object? _error;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    widget.controller.addListener(_onSessionChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onSessionChanged);
+    super.dispose();
+  }
+
+  void _onSessionChanged() {
+    if (mounted) setState(_load);
+  }
+
+  Future<void> _load() async {
+    if (!widget.controller.signedIn) {
+      setState(() {
+        _today = null;
+        _breakdown = null;
+        _error = null;
+      });
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final api = widget.controller.api;
+      final today = api.today();
+      final results = await Future.wait([
+        api.fetchSummary(from: today, to: today),
+        api.fetchModelBreakdown(from: today, to: today),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _today = results[0] as UsageSummary;
+        _breakdown = results[1] as ModelBreakdown;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.controller.ready) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!widget.controller.signedIn) {
+      return SignedOutEmpty(controller: widget.controller);
+    }
+    if (_loading && _today == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return ErrorRetryView(error: _error!, onRetry: _load);
+    }
+    final t = _today;
+    if (t == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final totals = t.totals;
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          _heroMetrics(context, totals),
+          const SizedBox(height: 12),
+          _rollingCard(context, t),
+          const SizedBox(height: 12),
+          _breakdownSection(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _heroMetrics(BuildContext context, TokenTotals totals) {
+    final theme = Theme.of(context);
+    final tokensText = formatTokens(totals.totalTokens);
+    return LayoutBuilder(builder: (context, constraints) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('今日 tokens',
+                  style: theme.textTheme.labelMedium
+                      ?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.6))),
+              TTNumber(
+                tokensText,
+                style: TextStyle(
+                  fontSize: bigMetricFontSize(constraints.maxWidth - 32, tokensText.length),
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  _miniStat(context, '花费', formatCost(totals.totalCostUsd),
+                      highlight: true),
+                  const SizedBox(width: 24),
+                  _miniStat(context, '会话', '${totals.conversationCount}'),
+                  const SizedBox(width: 24),
+                  _miniStat(context, '输入/输出',
+                      '${formatTokens(totals.inputTokens)}/${formatTokens(totals.outputTokens)}'),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _miniStat(BuildContext context, String label, String value,
+      {bool highlight = false}) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label,
+            style: theme.textTheme.labelSmall
+                ?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.6))),
+        TTNumber(
+          value,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: highlight ? theme.colorScheme.primary : theme.colorScheme.onSurface,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _rollingCard(BuildContext context, UsageSummary t) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('滚动窗口', style: theme.textTheme.labelMedium),
+            const SizedBox(height: 8),
+            _rollingRow(context, '近 7 天', t.last7d),
+            const SizedBox(height: 6),
+            _rollingRow(context, '近 30 天', t.last30d),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _rollingRow(BuildContext context, String label, RollingPeriod r) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 13)),
+        TTNumber(
+          '${formatTokens(r.totals.totalTokens)} · ${r.activeDays} 活跃天',
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        ),
+      ],
+    );
+  }
+
+  Widget _breakdownSection(BuildContext context) {
+    final b = _breakdown;
+    if (b == null || b.sources.isEmpty) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text('今日暂无按 provider 的明细',
+              style: Theme.of(context).textTheme.bodyMedium),
+        ),
+      );
+    }
+    final theme = Theme.of(context);
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Text('按 provider（点开看模型）', style: theme.textTheme.labelMedium),
+          ),
+          for (final s in b.sources)
+            ExpansionTile(
+              title: Text(s.source),
+              subtitle: TTNumber(
+                formatTokens(s.totals.totalTokens) +
+                    (s.totals.totalCostUsd != null ? ' · ${formatCost(s.totals.totalCostUsd)}' : ''),
+                style: const TextStyle(fontSize: 13),
+              ),
+              tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                for (final m in s.models)
+                  ListTile(
+                    dense: true,
+                    title: Text(m.model, style: const TextStyle(fontSize: 13)),
+                    trailing: TTNumber(formatTokens(m.totals.totalTokens),
+                        style: const TextStyle(fontSize: 13)),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 4),
+        ],
+      ),
+    );
+  }
+}
