@@ -1,4 +1,9 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../format.dart';
 import '../main.dart';
@@ -65,12 +70,35 @@ class _TodayScreenState extends State<TodayScreen> {
         _breakdown = results[1] as ModelBreakdown;
         _loading = false;
       });
+      _publishWidgetSnapshot(results[0] as UsageSummary);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = e;
         _loading = false;
       });
+    }
+  }
+
+  /// Feed the Android "今日" home-screen widget (no-op on iOS/other platforms;
+  /// the MethodChannel call fails silently there).
+  Future<void> _publishWidgetSnapshot(UsageSummary summary) async {
+    try {
+      final totals = summary.totals;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'widget.snapshot',
+        jsonEncode({
+          'tokens': formatTokens(totals.totalTokens),
+          'cost': formatCost(totals.totalCostUsd),
+          'date': summary.to,
+        }),
+      );
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        await const MethodChannel('tokentracker/widget').invokeMethod('refresh');
+      }
+    } catch (_) {
+      // Widget is a nicety; never fail the screen because of it.
     }
   }
 
