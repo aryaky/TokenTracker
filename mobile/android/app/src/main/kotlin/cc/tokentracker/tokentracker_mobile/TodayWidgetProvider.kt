@@ -36,15 +36,13 @@ class TodayWidgetProvider : AppWidgetProvider() {
             prefsFile.inputStream().use { input ->
                 val parser = Xml.newPullParser()
                 parser.setInput(input, null)
-                var event = parser.eventType
-                while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                    if (event == org.xmlpull.v1.XmlPullParser.START_TAG &&
+                while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG &&
                         parser.name == "string" &&
                         parser.getAttributeValue(null, "name") == "flutter.widget.snapshot"
                     ) {
                         return@use parser.nextText()
                     }
-                    event = parser.eventType
                 }
                 null
             }
