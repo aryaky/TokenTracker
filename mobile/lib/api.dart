@@ -27,9 +27,13 @@ const Map<String, String> kUsageToAccountSlug = {
 };
 
 class ApiException implements Exception {
-  ApiException(this.message, {this.statusCode});
+  ApiException(this.message, {this.statusCode, this.authExpired = false});
   final String message;
   final int? statusCode;
+
+  /// Set when the request 401'd even after a refresh attempt: the session is
+  /// dead and the UI must route the user back to sign-in.
+  final bool authExpired;
   bool get isUnauthorized => statusCode == 401;
   @override
   String toString() => message;
@@ -55,6 +59,18 @@ String? _jwtClaim(String token, String claim) {
   } catch (_) {
     return null;
   }
+}
+
+int? _jwtExpMs(String token) {
+  final exp = _jwtClaim(token, 'exp');
+  final secs = exp == null ? null : int.tryParse(exp);
+  return secs == null ? null : secs * 1000;
+}
+
+bool isLikelyExpiredAccessToken(String token, {int skewMs = 30000}) {
+  final expMs = _jwtExpMs(token);
+  if (expMs == null) return false;
+  return expMs <= DateTime.now().millisecondsSinceEpoch + skewMs;
 }
 
 bool isValidJwtShape(String token) {
@@ -161,6 +177,76 @@ class TokenTrackerApi {
     await _persist();
   }
 
+  /// Test hook: install a session directly (same shape as signIn's output).
+  Future<void> signInWithTokensForTest(String accessToken, String? refreshToken) async {
+    _session = AuthTokens(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+      userId: _jwtClaim(accessToken, 'sub'),
+    );
+    await _persist();
+  }
+
+  /// Mirrors the dashboard's auth-token lifecycle: returns a usable access
+  /// token, refreshing it via /api/auth/refresh when expired or about to
+  /// expire. A rejected refresh clears the session (the UI then shows the
+  /// sign-in guidance) and throws with `authExpired` set.
+  Future<String?> getAccessToken({bool forceRefresh = false}) async {
+    final s = _session;
+    if (s == null) return null;
+    if (!forceRefresh && !isLikelyExpiredAccessToken(s.accessToken)) {
+      return s.accessToken;
+    }
+    return _refresh();
+  }
+
+  Future<String?> _refresh() async {
+    final s = _session;
+    final refresh = s?.refreshToken;
+    if (refresh == null || refresh.isEmpty) {
+      await signOut();
+      throw ApiException('登录已过期，请重新登录', statusCode: 401, authExpired: true);
+    }
+    http.Response res;
+    try {
+      res = await _client.post(
+        Uri.parse(config.authUrl('/api/auth/refresh?client_type=mobile')),
+        headers: _baseHeaders(includeContentType: true),
+        body: jsonEncode({'refresh_token': refresh}),
+      );
+    } catch (_) {
+      // Transient network failure: keep the session, do not sign the user out.
+      throw ApiException('网络不可用，登录续期失败');
+    }
+    if (res.statusCode < 200 || res.statusCode > 299) {
+      await signOut();
+      throw ApiException('登录已过期，请重新登录',
+          statusCode: res.statusCode, authExpired: true);
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final access = _pickStr(data, 'accessToken') ??
+        _pickStr(data, 'access_token') ??
+        _pickNested(data, 'accessToken') ??
+        _pickNested(data, 'access_token');
+    if (access == null || !isValidJwtShape(access)) {
+      await signOut();
+      throw ApiException('登录已过期，请重新登录', statusCode: 401, authExpired: true);
+    }
+    // Rotated refresh token replaces the old one when present (cloud-account.js
+    // semantics); otherwise keep the existing pair.
+    final rotated = _pickStr(data, 'refreshToken') ??
+        _pickStr(data, 'refresh_token') ??
+        _pickNested(data, 'refreshToken') ??
+        _pickNested(data, 'refresh_token');
+    _session = AuthTokens(
+      accessToken: access,
+      refreshToken: rotated?.isNotEmpty == true ? rotated : refresh,
+      userId: _jwtClaim(access, 'sub'),
+    );
+    await _persist();
+    return access;
+  }
+
   String? _pickStr(Map<String, dynamic> d, String k) {
     final v = d[k];
     return v is String && v.isNotEmpty ? v : null;
@@ -192,22 +278,40 @@ class TokenTrackerApi {
     Map<String, String> params, {
     bool requireAuth = true,
   }) async {
-    final access = _session?.accessToken;
-    if (requireAuth && access == null) {
-      throw ApiException('未登录', statusCode: 401);
+    if (requireAuth && _session == null) {
+      throw ApiException('未登录', statusCode: 401, authExpired: true);
     }
-    final uri = Uri.parse(config.functionsUrl(slug))
-        .replace(queryParameters: params);
-    final res = await _client.get(
-      uri,
-      headers: _baseHeaders(accessToken: access),
-    );
+    var access = requireAuth ? await getAccessToken() : _session?.accessToken;
+
+    Future<http.Response> send(String? token) {
+      final uri = Uri.parse(config.functionsUrl(slug))
+          .replace(queryParameters: params);
+      return _client.get(uri, headers: _baseHeaders(accessToken: token));
+    }
+
+    var res = await send(access);
     if (res.statusCode == 404 && config.isOfficial) {
       // Legacy fallback from function-url.ts: functions origin 404 → instance.
       final legacy = Uri.parse('$kOfficialApiBase/functions/$slug')
           .replace(queryParameters: params);
-      final retry = await _client.get(legacy, headers: _baseHeaders(accessToken: access));
-      return _decodeOk(retry);
+      res = await _client.get(legacy, headers: _baseHeaders(accessToken: access));
+    }
+    if (res.statusCode == 401 && requireAuth) {
+      // Edge JWT verification can reject a not-yet-expired token (rotated
+      // secret etc). Refresh once and retry, then surface authExpired.
+      try {
+        access = await getAccessToken(forceRefresh: true);
+      } on ApiException {
+        rethrow;
+      }
+      if (access != null) {
+        res = await send(access);
+      }
+      if (res.statusCode == 401) {
+        await signOut();
+        throw ApiException('登录已过期，请重新登录',
+            statusCode: 401, authExpired: true);
+      }
     }
     return _decodeOk(res);
   }
@@ -220,13 +324,16 @@ class TokenTrackerApi {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
+  String? _ianaTz;
+
+  /// The account-* edges resolve `tz` as an IANA name via Intl.DateTimeFormat
+  /// (tokentracker-account-daily.ts) and the Mac app sends the IANA name
+  /// (DateHelpers.currentTimeZoneIdentifier). flutter_timezone returns the
+  /// device's IANA zone on both platforms; fall back to offset-only (the
+  /// edges accept tz_offset_minutes alone) if the lookup fails.
   Map<String, String> _tzParams() {
-    final now = DateTime.now();
-    final offset = now.timeZoneOffset.inMinutes;
-    return {
-      'tz': now.timeZoneName,
-      'tz_offset_minutes': '$offset',
-    };
+    final offset = DateTime.now().timeZoneOffset.inMinutes;
+    return {'tz_offset_minutes': ''};
   }
 
   String today() {

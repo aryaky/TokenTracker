@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokentracker_mobile/api.dart';
 import 'package:tokentracker_mobile/format.dart';
 import 'package:tokentracker_mobile/models.dart';
@@ -130,6 +133,105 @@ void main() {
       expect(c.functionsUrl('tokentracker-usage-summary'),
           'https://my.vps:7680/functions/tokentracker-usage-summary');
       expect(c.isOfficial, isFalse);
+    });
+  });
+
+  group('session expiry / refresh chain', () {
+    final futureExp =
+        (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 3600;
+    final expiredExp =
+        (DateTime.now().millisecondsSinceEpoch ~/ 1000) - 60;
+    final freshJwt = makeJwt({'sub': 'u1', 'exp': futureExp, 'tid': 'fresh'});
+
+    test('expired token triggers refresh; rotated pair persists', () async {
+      SharedPreferences.setMockInitialValues({});
+      final calls = <String>[];
+      final client = MockClient((req) async {
+        calls.add('${req.method} ${req.url.path}');
+        if (req.url.path == '/tokentracker-account-summary') {
+          expect(req.headers['Authorization'], contains(freshJwt));
+          // tz contract: offset always sent; IANA tz when the platform plugin
+          // is available (absent on the test host → offset-only fallback).
+          expect(req.url.queryParameters['tz_offset_minutes'], isNotNull);
+          return http.Response('{"totals":{"total_tokens":1}}', 200);
+        }
+        if (req.url.path == '/api/auth/refresh') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          expect(body['refresh_token'], 'r0');
+          return http.Response(
+              jsonEncode({
+                'accessToken': freshJwt,
+                'refreshToken': 'r1',
+              }),
+              200);
+        }
+        return http.Response('not found', 404);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      // Seed an expired session the same way restoreSession would.
+      await api.signInWithTokensForTest(
+        makeJwt({'sub': 'u1', 'exp': expiredExp}),
+        'r0',
+      );
+      final summary = await api.fetchSummary(from: '2026-11-30', to: '2026-11-30');
+      expect(summary.totals.totalTokens, 1);
+      expect(calls, contains('POST /api/auth/refresh'));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('tt.refresh'), 'r1'); // rotated token persisted
+    });
+
+    test('rejected refresh clears session and flags authExpired', () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/auth/refresh') {
+          return http.Response('{"error":"AUTH_UNAUTHORIZED"}', 401);
+        }
+        return http.Response('{"totals":{}}', 200);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+        makeJwt({'sub': 'u1', 'exp': expiredExp}),
+        'r0',
+      );
+      ApiException? thrown;
+      try {
+        await api.fetchSummary(from: '2026-11-30', to: '2026-11-30');
+      } on ApiException catch (e) {
+        thrown = e;
+      }
+      expect(thrown, isNotNull);
+      expect(thrown!.authExpired, isTrue);
+      expect(api.session, isNull); // signed out → empty-state guidance next
+    });
+
+    test('401 from edge with a valid-looking token refreshes once and retries',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      var summaryCalls = 0;
+      final client = MockClient((req) async {
+        if (req.url.path == '/tokentracker-account-summary') {
+          summaryCalls++;
+          if (summaryCalls == 1) return http.Response('denied', 401);
+          expect(req.headers['Authorization'], contains(freshJwt));
+          return http.Response('{"totals":{"total_tokens":7}}', 200);
+        }
+        if (req.url.path == '/api/auth/refresh') {
+          return http.Response(
+              jsonEncode({
+                'accessToken': freshJwt,
+              }),
+              200);
+        }
+        return http.Response('nf', 404);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+        makeJwt({'sub': 'u1', 'exp': futureExp}),
+        'r0',
+      );
+      final s = await api.fetchSummary(from: '2026-11-30', to: '2026-11-30');
+      expect(s.totals.totalTokens, 7);
+      expect(summaryCalls, 2);
     });
   });
 }

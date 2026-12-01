@@ -160,21 +160,37 @@ class ErrorRetryView extends StatelessWidget {
     super.key,
     required this.error,
     required this.onRetry,
+    this.controller,
   });
   final Object error;
   final Future<void> Function() onRetry;
+  final AppController? controller;
 
   @override
   Widget build(BuildContext context) {
-    final message =
-        error is ApiException ? (error as ApiException).message : '加载失败，请检查网络';
+    final expired = error is ApiException && (error as ApiException).authExpired;
+    final message = expired
+        ? '登录已过期，请重新登录'
+        : error is ApiException
+            ? (error as ApiException).message
+            : '加载失败，请检查网络';
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(message, style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 12),
-          OutlinedButton(onPressed: onRetry, child: const Text('重试')),
+          if (expired && controller != null)
+            FilledButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => SettingsScreen(controller: controller!),
+                ),
+              ),
+              child: const Text('去登录'),
+            )
+          else
+            OutlinedButton(onPressed: onRetry, child: const Text('重试')),
         ],
       ),
     );
