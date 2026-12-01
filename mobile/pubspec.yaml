@@ -7,9 +7,11 @@ environment:
   sdk: ^3.14.0
 
 dependencies:
+  crypto: ^3.0.8
   flutter:
     sdk: flutter
   flutter_timezone: ^5.1.1
+  flutter_web_auth_2: ^6.1.0
   http: ^1.2.0
   shared_preferences: ^2.3.0
 

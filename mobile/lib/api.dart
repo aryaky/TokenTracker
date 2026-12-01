@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -80,6 +82,33 @@ bool isValidJwtShape(String token) {
   final seg = RegExp(r'^[A-Za-z0-9_-]+$');
   if (!parts.take(2).every(seg.hasMatch)) return false;
   return _jwtClaim(token, 'sub') != null || _jwtClaim(token, 'email') != null;
+}
+
+/// PKCE pair for the InsForge OAuth flow (same shape as the SDK's
+/// generateCodeVerifier/generateCodeChallenge in @insforge/sdk: 32 random
+/// bytes → unpadded base64url verifier; SHA-256(verifier) → base64url).
+class PkcePair {
+  PkcePair(this.verifier) : challenge = base64UrlEncode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
+  final String verifier;
+  final String challenge;
+}
+
+/// Pulls the insforge auth code out of the tokentracker://auth/callback
+/// deep link (NativeAuthCallbackPage.jsx relay uses `insforge_code`).
+String? extractOAuthCode(String callbackUrl) {
+  try {
+    final q = Uri.parse(callbackUrl).queryParameters;
+    final code = q['insforge_code'] ?? q['code'];
+    return (code == null || code.isEmpty) ? null : code;
+  } catch (_) {
+    return null;
+  }
+}
+
+String generatePkceVerifier([Random? rng]) {
+  final r = rng ?? Random.secure();
+  final bytes = List<int>.generate(32, (_) => r.nextInt(256));
+  return base64UrlEncode(bytes).replaceAll('=', '');
 }
 
 class ApiConfig {
@@ -175,6 +204,65 @@ class TokenTrackerApi {
 
   Future<void> signOut() async {
     _session = null;
+    await _persist();
+  }
+
+  // --- GitHub OAuth (same server flow as dashboard/桌面: GET
+  // /api/auth/oauth/github → GitHub authUrl; the browser/app relays back to
+  // tokentracker://auth/callback?insforge_code=…; POST /api/auth/oauth/
+  // exchange with the PKCE verifier mints the session — mirrors
+  // @insforge/sdk signInWithOAuth/exchangeOAuthCode and
+  // InsforgeAuthContext.signInWithOAuth redirectTo "tokentracker://auth/callback").
+
+  /// Returns the GitHub authorization URL for [pkce] (verifier kept client-side).
+  Future<String> beginOAuth(PkcePair pkce) async {
+    final uri = Uri.parse(config.authUrl('/api/auth/oauth/github')).replace(
+      queryParameters: {
+        'redirect_uri': 'tokentracker://auth/callback',
+        'code_challenge': pkce.challenge,
+      },
+    );
+    final res = await _client.get(uri, headers: _baseHeaders());
+    if (res.statusCode < 200 || res.statusCode > 299) {
+      throw ApiException('发起 GitHub 登录失败（HTTP ${res.statusCode}）',
+          statusCode: res.statusCode);
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final url = data['authUrl'];
+    if (url is! String || url.isEmpty) {
+      throw ApiException('发起 GitHub 登录失败：响应缺少 authUrl');
+    }
+    return url;
+  }
+
+  /// Exchanges the insforge_code from the deep-link callback for a session.
+  Future<void> completeOAuth(String code, PkcePair pkce) async {
+    final res = await _client.post(
+      Uri.parse(config.authUrl('/api/auth/oauth/exchange?client_type=mobile')),
+      headers: _baseHeaders(includeContentType: true),
+      body: jsonEncode({'code': code, 'code_verifier': pkce.verifier}),
+    );
+    if (res.statusCode < 200 || res.statusCode > 299) {
+      throw ApiException('GitHub 登录确认失败（HTTP ${res.statusCode}），请重试',
+          statusCode: res.statusCode);
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final access = _pickStr(data, 'accessToken') ??
+        _pickStr(data, 'access_token') ??
+        _pickNested(data, 'accessToken') ??
+        _pickNested(data, 'access_token');
+    if (access == null || !isValidJwtShape(access)) {
+      throw ApiException('GitHub 登录响应中没有有效的访问令牌');
+    }
+    final refresh = _pickStr(data, 'refreshToken') ??
+        _pickStr(data, 'refresh_token') ??
+        _pickNested(data, 'refreshToken') ??
+        _pickNested(data, 'refresh_token');
+    _session = AuthTokens(
+      accessToken: access,
+      refreshToken: refresh,
+      userId: _jwtClaim(access, 'sub'),
+    );
     await _persist();
   }
 

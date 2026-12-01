@@ -234,4 +234,72 @@ void main() {
       expect(summaryCalls, 2);
     });
   });
+
+  oauthTests(makeJwt);
+}
+
+// GitHub OAuth PKCE flow tests (server contract mirrors @insforge/sdk).
+void oauthTests(String Function(Map<String, dynamic>) makeJwt) {
+  group('GitHub OAuth PKCE', () {
+    test('verifier is 43-char unpadded base64url; challenge is SHA-256 base64url', () {
+      final v = generatePkceVerifier();
+      expect(v.length, 43); // 32 bytes → base64 unpadded
+      expect(RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(v), isTrue);
+      // Fixed vector (cross-checked against node crypto):
+      final pkce = PkcePair('x' * 64);
+      expect(pkce.challenge, 'fOEAlx9k5wAej-WlGXPs3-HO1Cvv5-6NX9YhlQa1OTw');
+    });
+
+    test('beginOAuth requests github authorize URL with redirect + challenge', () async {
+      late http.Request seen;
+      final client = MockClient((req) async {
+        seen = req;
+        return http.Response(
+            jsonEncode({'authUrl': 'https://github.com/login/oauth/authorize?x=1'}), 200);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      final url = await api.beginOAuth(PkcePair('x' * 64));
+      expect(url, 'https://github.com/login/oauth/authorize?x=1');
+      expect(seen.url.path, '/api/auth/oauth/github');
+      expect(seen.url.queryParameters['redirect_uri'], 'tokentracker://auth/callback');
+      expect(seen.url.queryParameters['code_challenge'],
+          'fOEAlx9k5wAej-WlGXPs3-HO1Cvv5-6NX9YhlQa1OTw');
+    });
+
+    test('completeOAuth mints a session from the exchange response', () async {
+      SharedPreferences.setMockInitialValues({});
+      late http.Request seen;
+      final accessJwt = makeJwt({'sub': 'gh-user', 'exp': 9999999999});
+      final client = MockClient((req) async {
+        seen = req;
+        return http.Response(
+            jsonEncode({'accessToken': accessJwt, 'refreshToken': 'r1'}), 200);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.completeOAuth('the-code', PkcePair('x' * 64));
+      expect(seen.url.path, '/api/auth/oauth/exchange');
+      expect(seen.url.queryParameters['client_type'], 'mobile');
+      final body = jsonDecode(seen.body) as Map<String, dynamic>;
+      expect(body['code'], 'the-code');
+      expect(body['code_verifier'], 'x' * 64);
+      expect(api.session?.userId, 'gh-user');
+      expect(api.session?.refreshToken, 'r1');
+    });
+
+    test('completeOAuth rejects invalid code without a session', () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = MockClient((_) async => http.Response('{"error":"INVALID_INPUT","message":"Invalid or expired code"}', 400));
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      expect(() => api.completeOAuth('bad', PkcePair('x' * 64)),
+          throwsA(isA<ApiException>()));
+      expect(api.session, isNull);
+    });
+
+    test('deep-link callback code extraction', () {
+      expect(extractOAuthCode('tokentracker://auth/callback?insforge_code=abc123'), 'abc123');
+      expect(extractOAuthCode('tokentracker://auth/callback?code=fallback'), 'fallback');
+      expect(extractOAuthCode('tokentracker://auth/callback?state=x'), isNull);
+      expect(extractOAuthCode('not a url'), isNull);
+    });
+  });
 }

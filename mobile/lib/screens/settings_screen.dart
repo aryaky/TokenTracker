@@ -18,6 +18,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       TextEditingController(text: widget.controller.customBase);
   final _anon = TextEditingController();
   bool _busy = false;
+  bool _showPassword = false;
   String? _message;
 
   @override
@@ -42,6 +43,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() => _message = e.message);
     } catch (_) {
       setState(() => _message = '网络错误，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _signInWithGitHub() async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      await widget.controller.signInWithGitHub();
+      if (!mounted) return;
+      Navigator.of(context).pop();
+    } on ApiException catch (e) {
+      setState(() => _message = e.message);
+    } catch (e) {
+      final s = '$e';
+      // The plugin's cancel/no-activity errors are verbose; keep it short.
+      setState(() => _message = s.contains('flutter_web_auth_2')
+          ? '登录未完成（浏览器或 GitHub app 未返回），请重试'
+          : 'GitHub 登录失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -75,29 +98,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Text('登录',
                 style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
-            TextField(
-              controller: _email,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(labelText: '邮箱', border: OutlineInputBorder()),
+            FilledButton.icon(
+              onPressed: _busy ? null : _signInWithGitHub,
+              icon: const Icon(Icons.login),
+              label: const Text('使用 GitHub 登录'),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _password,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: '密码', border: OutlineInputBorder()),
-            ),
+            Text('手机装有 GitHub app 时会自动转为 app 一键授权。',
+                style: theme.textTheme.bodySmall),
             if (_message != null) ...[
               const SizedBox(height: 8),
               Text(_message!, style: TextStyle(color: theme.colorScheme.error)),
             ],
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _busy ? null : _signIn,
-              child: _busy
-                  ? const SizedBox(
-                      width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('登录'),
-            ),
+            const SizedBox(height: 16),
+            Text('或使用邮箱密码',
+                style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            if (!_showPassword)
+              TextButton(
+                onPressed: () => setState(() => _showPassword = true),
+                child: const Text('展开邮箱密码登录'),
+              )
+            else ...[
+              TextField(
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: '邮箱', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _password,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: '密码', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: _busy ? null : _signIn,
+                child: _busy
+                    ? const SizedBox(
+                        width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('邮箱密码登录'),
+              ),
+            ],
           ],
           const SizedBox(height: 24),
           Text('自建服务器（可选）',

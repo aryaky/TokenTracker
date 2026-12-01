@@ -32,6 +32,20 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- GitHub OAuth deep-link return (flutter_web_auth_2): the browser
+             or GitHub app opens tokentracker://auth/callback?insforge_code=…
+             Declared in the MAIN manifest so release builds get it too. -->
+        <activity
+            android:name="com.linusu.flutter_web_auth_2.CallbackActivity"
+            android:exported="true"
+            android:taskAffinity="">
+            <intent-filter android:label="flutter_web_auth_2">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tokentracker" />
+            </intent-filter>
+        </activity>
         <receiver
             android:name=".TodayWidgetProvider"
             android:exported="false">

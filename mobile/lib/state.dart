@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
@@ -58,6 +59,35 @@ class AppController extends ChangeNotifier {
   Future<void> signIn(String email, String password) async {
     await _api.signIn(email, password);
     notifyListeners();
+  }
+
+  bool _githubFlowActive = false;
+
+  /// GitHub OAuth via external browser (Android Custom Tabs / iOS
+  /// ASWebAuthenticationSession), same server flow as the desktop app:
+  /// the instance hands back a GitHub authorize URL, and the app captures
+  /// the tokentracker://auth/callback?insforge_code=… deep-link return.
+  /// When the GitHub app is installed, the browser tab hands the authorize
+  /// page to it for one-tap approval; web sign-in is the fallback.
+  Future<void> signInWithGitHub() async {
+    if (_githubFlowActive) return;
+    _githubFlowActive = true;
+    try {
+      final pkce = PkcePair(generatePkceVerifier());
+      final authUrl = await _api.beginOAuth(pkce);
+      final callback = await FlutterWebAuth2.authenticate(
+        url: authUrl,
+        callbackUrlScheme: 'tokentracker',
+      );
+      final code = extractOAuthCode(callback);
+      if (code == null) {
+        throw ApiException('登录回调中没有授权码，请重试');
+      }
+      await _api.completeOAuth(code, pkce);
+      notifyListeners();
+    } finally {
+      _githubFlowActive = false;
+    }
   }
 
   Future<void> signOut() async {
