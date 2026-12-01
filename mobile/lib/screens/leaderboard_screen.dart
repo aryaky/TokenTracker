@@ -67,7 +67,9 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return ErrorRetryView(error: _error!, onRetry: _load);
+      return ErrorRetryView(
+            error: _error!, onRetry: _load, controller: widget.controller,
+          );
     }
     final d = _data;
     final theme = Theme.of(context);

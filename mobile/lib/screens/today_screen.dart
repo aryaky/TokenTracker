@@ -114,7 +114,9 @@ class _TodayScreenState extends State<TodayScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return ErrorRetryView(error: _error!, onRetry: _load);
+      return ErrorRetryView(
+            error: _error!, onRetry: _load, controller: widget.controller,
+          );
     }
     final t = _today;
     if (t == null) {

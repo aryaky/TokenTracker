@@ -9,6 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_timezone: ^5.1.1
   http: ^1.2.0
   shared_preferences: ^2.3.0
 

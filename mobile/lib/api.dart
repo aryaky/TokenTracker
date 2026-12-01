@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -331,9 +332,20 @@ class TokenTrackerApi {
   /// (DateHelpers.currentTimeZoneIdentifier). flutter_timezone returns the
   /// device's IANA zone on both platforms; fall back to offset-only (the
   /// edges accept tz_offset_minutes alone) if the lookup fails.
-  Map<String, String> _tzParams() {
+  Future<Map<String, String>> _tzParams() async {
     final offset = DateTime.now().timeZoneOffset.inMinutes;
-    return {'tz_offset_minutes': ''};
+    final params = <String, String>{'tz_offset_minutes': '$offset'};
+    if (_ianaTz == null) {
+      try {
+        final info = await FlutterTimezone.getLocalTimezone();
+        final name = info.identifier;
+        if (name.isNotEmpty) _ianaTz = name;
+      } catch (_) {
+        // Keep offset-only.
+      }
+    }
+    if (_ianaTz != null) params['tz'] = _ianaTz!;
+    return params;
   }
 
   String today() {
@@ -349,7 +361,7 @@ class TokenTrackerApi {
   Future<UsageSummary> fetchSummary({required String from, required String to}) async {
     final j = await _functionGet(
       kUsageToAccountSlug['tokentracker-usage-summary']!,
-      {'from': from, 'to': to, ..._tzParams()},
+      {'from': from, 'to': to, ...(await _tzParams())},
     );
     return UsageSummary.fromJson(j);
   }
@@ -357,7 +369,7 @@ class TokenTrackerApi {
   Future<List<DailyEntry>> fetchDaily({required String from, required String to}) async {
     final j = await _functionGet(
       kUsageToAccountSlug['tokentracker-usage-daily']!,
-      {'from': from, 'to': to, ..._tzParams()},
+      {'from': from, 'to': to, ...(await _tzParams())},
     );
     return [
       for (final e in (j['data'] as List? ?? const []))
@@ -368,7 +380,7 @@ class TokenTrackerApi {
   Future<List<MonthlyEntry>> fetchMonthly({required String from, required String to}) async {
     final j = await _functionGet(
       kUsageToAccountSlug['tokentracker-usage-monthly']!,
-      {'from': from, 'to': to, ..._tzParams()},
+      {'from': from, 'to': to, ...(await _tzParams())},
     );
     return [
       for (final e in (j['data'] as List? ?? const []))
@@ -379,7 +391,7 @@ class TokenTrackerApi {
   Future<HeatmapData> fetchHeatmap({int weeks = 52}) async {
     final j = await _functionGet(
       kUsageToAccountSlug['tokentracker-usage-heatmap']!,
-      {'weeks': '$weeks', 'format': 'compact', ..._tzParams()},
+      {'weeks': '$weeks', 'format': 'compact', ...(await _tzParams())},
     );
     return HeatmapData.fromJson(expandHeatmapCompact(j));
   }
@@ -388,7 +400,7 @@ class TokenTrackerApi {
       {required String from, required String to}) async {
     final j = await _functionGet(
       kUsageToAccountSlug['tokentracker-usage-model-breakdown']!,
-      {'from': from, 'to': to, ..._tzParams()},
+      {'from': from, 'to': to, ...(await _tzParams())},
     );
     return ModelBreakdown.fromJson(j);
   }

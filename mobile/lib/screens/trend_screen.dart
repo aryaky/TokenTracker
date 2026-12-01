@@ -102,7 +102,9 @@ class _TrendScreenState extends State<TrendScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return ErrorRetryView(error: _error!, onRetry: _load);
+      return ErrorRetryView(
+            error: _error!, onRetry: _load, controller: widget.controller,
+          );
     }
     return RefreshIndicator(
       onRefresh: _load,
