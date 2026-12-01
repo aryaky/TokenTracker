@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Release builds need this explicitly; debug/profile overlays only cover dev builds. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="TokenTracker"
         android:name="${applicationName}"
