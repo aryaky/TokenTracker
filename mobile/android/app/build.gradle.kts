@@ -38,6 +38,11 @@ android {
     }
 }
 
+dependencies {
+    // Background auto-refresh (widget snapshot without the Flutter UI).
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

@@ -141,6 +141,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ],
           const SizedBox(height: 24),
+          Text('自动刷新',
+              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+          Text(
+            '前台按间隔自动刷新今日数据；安卓另有后台周期刷新（含桌面小组件，无需打开 app）。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: [
+              for (final m in kRefreshIntervalsMinutes)
+                ButtonSegment(
+                  value: m,
+                  label: Text(refreshIntervalLabel(m), style: const TextStyle(fontSize: 12)),
+                ),
+            ],
+            selected: {widget.controller.refreshIntervalMinutes},
+            showSelectedIcon: false,
+            onSelectionChanged: (s) async {
+              await widget.controller.setRefreshInterval(s.first);
+              if (!mounted) return;
+              setState(() {});
+            },
+          ),
+          const SizedBox(height: 24),
           Text('自建服务器（可选）',
               style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
           Text(

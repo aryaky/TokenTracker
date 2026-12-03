@@ -1,8 +1,28 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+
+/// Foreground auto-refresh cadence. WorkManager on Android additionally
+/// refreshes the data + widget snapshot in the background; iOS relies on the
+/// in-app cadence (plus pull-to-refresh).
+const List<int> kRefreshIntervalsMinutes = [0, 15, 30, 60, 240];
+const int kDefaultRefreshIntervalMinutes = 30;
+
+String refreshIntervalLabel(int minutes) => switch (minutes) {
+      0 => '关闭',
+      15 => '15 分钟',
+      30 => '30 分钟',
+      60 => '1 小时',
+      240 => '4 小时',
+      _ => '$minutes 分钟',
+    };
+
+const MethodChannel _refreshChannel = MethodChannel('tokentracker/refresh');
 
 class AppController extends ChangeNotifier {
   AppController() {
@@ -14,6 +34,58 @@ class AppController extends ChangeNotifier {
 
   static const _kBase = 'tt.base';
   static const _kAnon = 'tt.anon';
+  static const _kInterval = 'tt.refresh_interval';
+
+  Timer? _autoTimer;
+
+  int get refreshIntervalMinutes => _refreshIntervalMinutes;
+  int _refreshIntervalMinutes = kDefaultRefreshIntervalMinutes;
+
+  void _notify() => notifyListeners();
+
+  Future<void> setRefreshInterval(int minutes) async {
+    if (!kRefreshIntervalsMinutes.contains(minutes)) return;
+    _refreshIntervalMinutes = minutes;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_kInterval, minutes);
+    await _applyBackgroundSchedule();
+    _restartForegroundTimer();
+    _notify();
+  }
+
+  Future<void> _applyBackgroundSchedule() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      if (_refreshIntervalMinutes == 0 || !signedIn) {
+        await _refreshChannel.invokeMethod('cancel');
+      } else {
+        await _refreshChannel.invokeMethod(
+          'schedule',
+          {'intervalMinutes': _refreshIntervalMinutes},
+        );
+      }
+    } catch (_) {
+      // Channel missing in tests/older builds; foreground cadence still works.
+    }
+  }
+
+  /// Fire the background worker immediately (e.g. right after a sign-in) so
+  /// the widget updates without waiting for the next period.
+  Future<void> runBackgroundRefreshNow() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _refreshChannel.invokeMethod('runNow');
+    } catch (_) {}
+  }
+
+  void _restartForegroundTimer() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    if (_refreshIntervalMinutes <= 0) return;
+    _autoTimer = Timer.periodic(Duration(minutes: _refreshIntervalMinutes), (_) {
+      if (signedIn) _notify();
+    });
+  }
 
   String get customBase => _api.config.isOfficial ? '' : _api.config.base;
 
@@ -33,8 +105,14 @@ class AppController extends ChangeNotifier {
       );
     }
     await _api.restoreSession();
+    final savedInterval = prefs.getInt(_kInterval);
+    if (savedInterval != null && kRefreshIntervalsMinutes.contains(savedInterval)) {
+      _refreshIntervalMinutes = savedInterval;
+    }
+    await _applyBackgroundSchedule();
+    _restartForegroundTimer();
     _ready = true;
-    notifyListeners();
+    _notify();
   }
 
   /// Self-hosted escape hatch: point the client at a user-run InsForge
@@ -58,7 +136,19 @@ class AppController extends ChangeNotifier {
 
   Future<void> signIn(String email, String password) async {
     await _api.signIn(email, password);
-    notifyListeners();
+    await _afterSignIn();
+  }
+
+  Future<void> _afterSignIn() async {
+    await _applyBackgroundSchedule();
+    await runBackgroundRefreshNow();
+    _notify();
+  }
+
+  @override
+  void dispose() {
+    _autoTimer?.cancel();
+    super.dispose();
   }
 
   bool _githubFlowActive = false;
@@ -84,7 +174,7 @@ class AppController extends ChangeNotifier {
         throw ApiException('登录回调中没有授权码，请重试');
       }
       await _api.completeOAuth(code, pkce);
-      notifyListeners();
+      await _afterSignIn();
     } finally {
       _githubFlowActive = false;
     }
@@ -92,6 +182,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> signOut() async {
     await _api.signOut();
-    notifyListeners();
+    await _applyBackgroundSchedule(); // signed out → cancel background refresh
+    _notify();
   }
 }

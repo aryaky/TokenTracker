@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tokentracker_mobile/api.dart';
 import 'package:tokentracker_mobile/format.dart';
 import 'package:tokentracker_mobile/models.dart';
+import 'package:tokentracker_mobile/state.dart';
 
 String makeJwt(Map<String, dynamic> payload) {
   String seg(String s) =>
@@ -236,6 +237,7 @@ void main() {
   });
 
   oauthTests(makeJwt);
+  refreshIntervalTests();
 }
 
 // GitHub OAuth PKCE flow tests (server contract mirrors @insforge/sdk).
@@ -300,6 +302,37 @@ void oauthTests(String Function(Map<String, dynamic>) makeJwt) {
       expect(extractOAuthCode('tokentracker://auth/callback?code=fallback'), 'fallback');
       expect(extractOAuthCode('tokentracker://auth/callback?state=x'), isNull);
       expect(extractOAuthCode('not a url'), isNull);
+    });
+  });
+}
+
+// Auto-refresh cadence settings tests.
+void refreshIntervalTests() {
+  group('auto-refresh interval setting', () {
+    test('labels', () {
+      expect(refreshIntervalLabel(0), '关闭');
+      expect(refreshIntervalLabel(15), '15 分钟');
+      expect(refreshIntervalLabel(30), '30 分钟');
+      expect(refreshIntervalLabel(60), '1 小时');
+      expect(refreshIntervalLabel(240), '4 小时');
+    });
+
+    test('default is 30 minutes and 30 is in the choices', () {
+      expect(kDefaultRefreshIntervalMinutes, 30);
+      expect(kRefreshIntervalsMinutes, contains(30));
+    });
+
+    test('setRefreshInterval persists and rejects unknown values', () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = AppController();
+      expect(c.refreshIntervalMinutes, kDefaultRefreshIntervalMinutes);
+      await c.setRefreshInterval(60);
+      expect(c.refreshIntervalMinutes, 60);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt('tt.refresh_interval'), 60);
+      await c.setRefreshInterval(7); // not an offered choice
+      expect(c.refreshIntervalMinutes, 60);
+      c.dispose();
     });
   });
 }
