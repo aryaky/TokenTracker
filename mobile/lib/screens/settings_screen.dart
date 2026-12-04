@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -20,6 +21,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   bool _showPassword = false;
   String? _message;
+  String? _lastRun;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.lastBackgroundRunLabel().then((v) {
+      if (mounted && v != null) setState(() => _lastRun = v);
+    });
+  }
 
   @override
   void dispose() {
@@ -164,6 +174,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
               setState(() {});
             },
           ),
+          if (defaultTargetPlatform == TargetPlatform.android) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                OutlinedButton(
+                  onPressed: () async {
+                    await widget.controller.runBackgroundRefreshNow();
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('后台刷新已触发，稍候查看小组件')),
+                    );
+                    // The worker runs asynchronously; give it a few seconds
+                    // then read back its result status.
+                    String? label;
+                    for (var i = 0; i < 5 && label == null; i++) {
+                      await Future<void>.delayed(const Duration(seconds: 2));
+                      label = await widget.controller.lastBackgroundRunLabel();
+                    }
+                    label ??= await widget.controller.refreshChannelAlive()
+                        ? '已触发，未读到状态写入'
+                        : '本地刷新通道不可用';
+                    if (mounted) setState(() => _lastRun = label);
+                  },
+                  child: const Text('立即后台刷新'),
+                ),
+                if (_lastRun != null) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(_lastRun!,
+                        style: theme.textTheme.bodySmall,
+                        overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+              ],
+            ),
+          ],
           const SizedBox(height: 24),
           Text('自建服务器（可选）',
               style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),

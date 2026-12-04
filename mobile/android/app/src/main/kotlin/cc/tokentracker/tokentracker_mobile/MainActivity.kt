@@ -68,6 +68,13 @@ class MainActivity : FlutterActivity() {
                     wm.cancelUniqueWork(RefreshWorker.WORK_NAME)
                     result.success(true)
                 }
+                "ping" -> result.success("pong")
+                "lastRun" -> {
+                    // Worker observability: status JSON written by RefreshWorker.
+                    val raw = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+                        .getString("flutter.widget.last_run", null)
+                    result.success(raw)
+                }
                 "runNow" -> {
                     wm.enqueueUniqueWork(
                         "${RefreshWorker.WORK_NAME}-once",

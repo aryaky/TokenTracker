@@ -3,7 +3,7 @@ package cc.tokentracker.tokentracker_mobile
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
-import androidx.work.CoroutineWorker
+import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -25,19 +25,24 @@ import kotlin.math.roundToInt
  * from the same prefs the Flutter app persists; an expired JWT is refreshed
  * once via /api/auth/refresh (same contract as lib/api.dart).
  */
-class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
 
-    override suspend fun doWork(): Result {
+    override fun doWork(): Result {
         val prefs = applicationContext
             .getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        var access = prefs.getString(KEY_ACCESS, null) ?: return Result.success() // signed out
+        // Entry marker: if the final status never lands, the UI still shows the
+        // worker started (useful when the process is killed mid-flight).
+        writeStatus(prefs, "started")
+        var access = prefs.getString(KEY_ACCESS, null)
+            ?: return markResult(prefs, "no_session", Result.success()) // signed out
         val base = prefs.getString(KEY_BASE, "") ?: ""
         val official = base.isBlank()
         val apiBase = if (official) OFFICIAL_API_BASE else base.trimEnd('/')
         val anonKey = if (official) OFFICIAL_ANON_KEY else prefs.getString(KEY_ANON, "") ?: ""
 
         if (isExpired(access)) {
-            val refreshed = refreshToken(prefs, apiBase, anonKey) ?: return Result.success()
+            val refreshed = refreshToken(prefs, apiBase, anonKey)
+                ?: return markResult(prefs, "refresh_failed", Result.success())
             access = refreshed
         }
 
@@ -60,16 +65,17 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 access = refreshed
                 fetched = get(functionsUrl, anonKey, access)
             } else {
-                return Result.success() // session dead; the app surfaces re-login next open
+                // Session dead; the app surfaces re-login next open.
+                return markResult(prefs, "session_dead", Result.success())
             }
         }
-        if (fetched.first !in 200..299) return Result.retry()
+        if (fetched.first !in 200..299) return markResult(prefs, "http_${fetched.first}", Result.retry())
 
         val totals = try {
             JSONObject(fetched.second).optJSONObject("totals")
         } catch (_: Exception) {
             null
-        } ?: return Result.retry()
+        } ?: return markResult(prefs, "bad_payload", Result.retry())
 
         val tokens = numToLong(totals.opt("total_tokens"))
         val cost = if (totals.has("total_cost_usd") && !totals.isNull("total_cost_usd"))
@@ -92,7 +98,25 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         } catch (_: Exception) {
             // Widget push is best-effort; data is already persisted.
         }
-        return Result.success()
+        return markResult(prefs, "ok", Result.success())
+    }
+
+    /// Observability hook the Flutter UI reads next to the interval setting.
+    private fun markResult(prefs: android.content.SharedPreferences, status: String, result: Result): Result {
+        writeStatus(prefs, status)
+        return result
+    }
+
+    private fun writeStatus(prefs: android.content.SharedPreferences, status: String) {
+        prefs.edit()
+            .putString(
+                KEY_LAST_RUN,
+                JSONObject()
+                    .put("status", status)
+                    .put("at", System.currentTimeMillis())
+                    .toString(),
+            )
+            .apply()
     }
 
     private fun get(url: String, apiKey: String, accessToken: String): Pair<Int, String> =
@@ -191,6 +215,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         private const val KEY_BASE = "flutter.tt.base"
         private const val KEY_ANON = "flutter.tt.anon"
         private const val KEY_SNAPSHOT = "flutter.widget.snapshot"
+        private const val KEY_LAST_RUN = "flutter.widget.last_run"
 
         // Mirror lib/api.dart constants.
         private const val OFFICIAL_API_BASE = "https://srctyff5.us-east.insforge.app"

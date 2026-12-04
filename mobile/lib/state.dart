@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -76,6 +77,40 @@ class AppController extends ChangeNotifier {
     try {
       await _refreshChannel.invokeMethod('runNow');
     } catch (_) {}
+  }
+
+  /// Diagnostic: whether the native refresh channel answers at all.
+  Future<bool> refreshChannelAlive() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _refreshChannel.invokeMethod<String>('ping') == 'pong';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Status of the last background refresh run (Android only).
+  Future<String?> lastBackgroundRunLabel() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      final raw = await _refreshChannel.invokeMethod<String>('lastRun');
+      if (raw == null || raw.isEmpty) return null;
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final at = DateTime.fromMillisecondsSinceEpoch(
+        (j['at'] as num).toInt(),
+      );
+      final hhmm = '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+      return switch (j['status']) {
+        'ok' => '上次后台刷新：$hhmm 成功',
+        'started' => '上次后台刷新：$hhmm 正在运行，稍后再看',
+        'no_session' => '上次后台刷新：$hhmm（未登录，跳过）',
+        'refresh_failed' || 'session_dead' => '上次后台刷新：$hhmm（登录已过期）',
+        'bad_payload' => '上次后台刷新：$hhmm（数据异常，稍后重试）',
+        _ => '上次后台刷新：$hhmm（${j['status']}，稍后重试）',
+      };
+    } catch (_) {
+      return null;
+    }
   }
 
   void _restartForegroundTimer() {
