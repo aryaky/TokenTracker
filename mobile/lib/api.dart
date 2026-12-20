@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -32,6 +33,17 @@ const Map<String, String> kUsageToAccountSlug = {
   'tokentracker-usage-heatmap': 'tokentracker-account-heatmap',
   'tokentracker-usage-model-breakdown': 'tokentracker-account-model-breakdown',
 };
+
+/// HTTP timeouts shared by every request the client makes.
+const Duration kHttpTimeout = Duration(seconds: 20);
+
+/// Retries for transient read failures (timeouts / transport errors / 5xx):
+/// two extra attempts with short exponential backoff. Auth flows are NOT
+/// retried here — refreshing a rotated refresh token twice can burn it.
+int get kReadRetryMax => 2;
+
+Duration readRetryDelay(int attempt) =>
+    Duration(milliseconds: 500 * (1 << (attempt - 1)));
 
 class ApiException implements Exception {
   ApiException(this.message, {this.statusCode, this.authExpired = false});
@@ -178,7 +190,7 @@ class TokenTrackerApi {
       Uri.parse(config.authUrl('/api/auth/sessions?client_type=mobile')),
       headers: _baseHeaders(includeContentType: true),
       body: jsonEncode({'email': email.trim(), 'password': password}),
-    );
+    ).timeout(kHttpTimeout);
     if (res.statusCode == 401) {
       throw ApiException('邮箱或密码不正确', statusCode: 401);
     }
@@ -226,7 +238,7 @@ class TokenTrackerApi {
         'code_challenge': pkce.challenge,
       },
     );
-    final res = await _client.get(uri, headers: _baseHeaders());
+    final res = await _client.get(uri, headers: _baseHeaders()).timeout(kHttpTimeout);
     if (res.statusCode < 200 || res.statusCode > 299) {
       throw ApiException('发起 GitHub 登录失败（HTTP ${res.statusCode}）',
           statusCode: res.statusCode);
@@ -245,7 +257,7 @@ class TokenTrackerApi {
       Uri.parse(config.authUrl('/api/auth/oauth/exchange?client_type=mobile')),
       headers: _baseHeaders(includeContentType: true),
       body: jsonEncode({'code': code, 'code_verifier': pkce.verifier}),
-    );
+    ).timeout(kHttpTimeout);
     if (res.statusCode < 200 || res.statusCode > 299) {
       throw ApiException('GitHub 登录确认失败（HTTP ${res.statusCode}），请重试',
           statusCode: res.statusCode);
@@ -306,7 +318,7 @@ class TokenTrackerApi {
         Uri.parse(config.authUrl('/api/auth/refresh?client_type=mobile')),
         headers: _baseHeaders(includeContentType: true),
         body: jsonEncode({'refresh_token': refresh}),
-      );
+      ).timeout(kHttpTimeout);
     } catch (_) {
       // Transient network failure: keep the session, do not sign the user out.
       throw ApiException('网络不可用，登录续期失败');
@@ -379,7 +391,7 @@ class TokenTrackerApi {
     Future<http.Response> send(String? token) {
       final uri = Uri.parse(config.functionsUrl(slug))
           .replace(queryParameters: params);
-      return _client.get(uri, headers: _baseHeaders(accessToken: token));
+      return _getWithRetry(uri, _baseHeaders(accessToken: token));
     }
 
     var res = await send(access);
@@ -388,12 +400,12 @@ class TokenTrackerApi {
       // functions origin, then the instance path (function-url.ts semantics).
       final legacy = Uri.parse('$kLegacyInsforgeFunctionsBase/$slug')
           .replace(queryParameters: params);
-      res = await _client.get(legacy, headers: _baseHeaders(accessToken: access));
+      res = await _getWithRetry(legacy, _baseHeaders(accessToken: access));
     }
     if (res.statusCode == 404 && config.isOfficial) {
       final legacy = Uri.parse('$kLegacyInsforgeBase/functions/$slug')
           .replace(queryParameters: params);
-      res = await _client.get(legacy, headers: _baseHeaders(accessToken: access));
+      res = await _getWithRetry(legacy, _baseHeaders(accessToken: access));
     }
     if (res.statusCode == 401 && requireAuth) {
       // Edge JWT verification can reject a not-yet-expired token (rotated
@@ -413,6 +425,34 @@ class TokenTrackerApi {
       }
     }
     return _decodeOk(res);
+  }
+
+  /// GET with a hard timeout plus retry-with-backoff for transient failures
+  /// (timeout, transport error, 5xx). 4xx answers are returned as-is so the
+  /// caller can act on 401/404.
+  Future<http.Response> _getWithRetry(
+      Uri uri, Map<String, String> headers) async {
+    Object? lastError;
+    for (var attempt = 0;; attempt++) {
+      try {
+        final res =
+            await _client.get(uri, headers: headers).timeout(kHttpTimeout);
+        if (res.statusCode >= 500 && attempt < kReadRetryMax) {
+          lastError = ApiException('服务暂时不可用（HTTP ${res.statusCode}）',
+              statusCode: res.statusCode);
+          await Future<void>.delayed(readRetryDelay(attempt + 1));
+          continue;
+        }
+        return res;
+      } on TimeoutException {
+        lastError = ApiException('请求超时，请检查网络后重试');
+      } catch (_) {
+        lastError = ApiException('网络不可用，请稍后重试');
+      }
+      if (attempt >= kReadRetryMax) break;
+      await Future<void>.delayed(readRetryDelay(attempt + 1));
+    }
+    throw lastError as ApiException;
   }
 
   Map<String, dynamic> _decodeOk(http.Response res) {
@@ -516,7 +556,7 @@ class TokenTrackerApi {
     if (uid != null) params['user_id'] = uid;
     final url = Uri.parse(config.functionsUrl('tokentracker-leaderboard'))
         .replace(queryParameters: params);
-    final res = await _client.get(url, headers: _baseHeaders());
+    final res = await _getWithRetry(url, _baseHeaders());
     return LeaderboardData.fromJson(_decodeOk(res));
   }
 }

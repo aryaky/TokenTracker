@@ -75,10 +75,13 @@ class _TodayScreenState extends State<TodayScreen> {
     } catch (e) {
       if (!mounted) return;
       final expired = e is ApiException && e.authExpired;
-      // Background/auto-refresh failure with data already on screen: keep the
-      // stale snapshot instead of blanking the tab into a full error page.
+      // Refresh failure with data already on screen: keep the stale snapshot
+      // and surface a non-blocking banner instead of blanking the tab.
       if (_today != null && !expired) {
-        setState(() => _loading = false);
+        setState(() {
+          _error = e;
+          _loading = false;
+        });
         return;
       }
       setState(() {
@@ -86,6 +89,20 @@ class _TodayScreenState extends State<TodayScreen> {
         _loading = false;
       });
     }
+  }
+
+  /// Pull-to-refresh with explicit outcome feedback (banner alone is easy to
+  /// miss when the list is scrolled).
+  Future<void> _onPullRefresh() async {
+    await _load();
+    if (!mounted) return;
+    final e = _error;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: const Duration(seconds: 2),
+      content: Text(e == null
+          ? '已更新至 ${DateTime.now().toString().substring(11, 16)}'
+          : '刷新失败，显示的是上次成功的数据'),
+    ));
   }
 
   /// Feed the Android "今日" home-screen widget (no-op on iOS/other platforms;
@@ -119,9 +136,17 @@ class _TodayScreenState extends State<TodayScreen> {
       return SignedOutEmpty(controller: widget.controller);
     }
     if (_loading && _today == null) {
-      return const Center(child: CircularProgressIndicator());
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: const [
+          SkeletonBox(height: 140),
+          SkeletonBox(height: 96),
+          SkeletonBox(height: 160),
+          Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        ],
+      );
     }
-    if (_error != null) {
+    if (_error != null && _today == null) {
       return ErrorRetryView(
             error: _error!, onRetry: _load, controller: widget.controller,
           );
@@ -132,10 +157,14 @@ class _TodayScreenState extends State<TodayScreen> {
     }
     final totals = t.totals;
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _onPullRefresh,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
+          if (_error != null) ...[
+            StaleErrorBanner(error: _error!, onRetry: _load),
+            const SizedBox(height: 12),
+          ],
           _heroMetrics(context, totals),
           const SizedBox(height: 12),
           _rollingCard(context, t),

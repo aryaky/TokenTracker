@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../api.dart';
 import '../main.dart';
 import '../models.dart';
 import '../state.dart';
@@ -83,6 +84,14 @@ class _TrendScreenState extends State<TrendScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+      // Keep the last good charts when a refresh fails; surface a banner.
+      if (_heatmap != null && !(e is ApiException && e.authExpired)) {
+        setState(() {
+          _error = e;
+          _loading = false;
+        });
+        return;
+      }
       setState(() {
         _error = e;
         _loading = false;
@@ -99,18 +108,37 @@ class _TrendScreenState extends State<TrendScreen> {
       return SignedOutEmpty(controller: widget.controller);
     }
     if (_loading && _heatmap == null) {
-      return const Center(child: CircularProgressIndicator());
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: const [
+          SkeletonBox(height: 40),
+          SkeletonBox(height: 180),
+          SkeletonBox(height: 200),
+          Center(child: CircularProgressIndicator(strokeWidth: 2)),
+        ],
+      );
     }
-    if (_error != null) {
+    if (_error != null && _heatmap == null) {
       return ErrorRetryView(
             error: _error!, onRetry: _load, controller: widget.controller,
           );
     }
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: () async {
+        await _load();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(_error == null ? '已更新' : '刷新失败，显示的是上次成功的数据'),
+        ));
+      },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
+          if (_error != null) ...[
+            StaleErrorBanner(error: _error!, onRetry: _load),
+            const SizedBox(height: 12),
+          ],
           _segmentRow(),
           const SizedBox(height: 12),
           if (_heatmap != null) _heatmapCard(_heatmap!),

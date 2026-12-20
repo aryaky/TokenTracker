@@ -25,6 +25,10 @@ String refreshIntervalLabel(int minutes) => switch (minutes) {
 
 const MethodChannel _refreshChannel = MethodChannel('tokentracker/refresh');
 
+/// Max time to wait for the tokentracker://auth/callback deep link after the
+/// browser/GitHub app is opened.
+const Duration kOAuthCallbackTimeout = Duration(minutes: 5);
+
 class AppController extends ChangeNotifier {
   AppController() {
     _api = TokenTrackerApi(config: ApiConfig());
@@ -200,10 +204,22 @@ class AppController extends ChangeNotifier {
     try {
       final pkce = PkcePair(generatePkceVerifier());
       final authUrl = await _api.beginOAuth(pkce);
-      final callback = await FlutterWebAuth2.authenticate(
-        url: authUrl,
-        callbackUrlScheme: 'tokentracker',
-      );
+      String callback;
+      try {
+        // The plugin's future otherwise hangs until the deep link arrives:
+        // if the user abandons the browser tab the UI would stay busy forever.
+        callback = await FlutterWebAuth2.authenticate(
+          url: authUrl,
+          callbackUrlScheme: 'tokentracker',
+        ).timeout(kOAuthCallbackTimeout);
+      } on TimeoutException {
+        throw ApiException('登录超时：浏览器未在规定时间内完成，请重试');
+      } catch (e) {
+        if ('$e'.toLowerCase().contains('cancel')) {
+          throw ApiException('登录已取消，可随时重试');
+        }
+        rethrow;
+      }
       final code = extractOAuthCode(callback);
       if (code == null) {
         throw ApiException('登录回调中没有授权码，请重试');

@@ -5,6 +5,7 @@ import '../main.dart';
 import '../models.dart';
 import '../state.dart';
 import '../theme.dart';
+import 'settings_screen.dart';
 
 /// "排行" tab: public leaderboard, two visible columns only
 /// (name + tokens) per DESIGN.md mobile table rule; rank is the row index.
@@ -101,7 +102,24 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          if (d?.me != null) _meCard(theme, d!.me!),
+          if (!widget.controller.signedIn)
+            Card(
+              child: ListTile(
+                dense: true,
+                title: const Text('登录后这里会标出你的名次',
+                    style: TextStyle(fontSize: 13)),
+                trailing: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => SettingsScreen(controller: widget.controller),
+                    ),
+                  ),
+                  child: const Text('去登录'),
+                ),
+              ),
+            )
+          else if (d?.me != null)
+            _meCard(theme, d!.me!),
           if (d != null)
             Card(
               child: Column(

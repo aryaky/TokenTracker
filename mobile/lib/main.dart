@@ -155,6 +155,72 @@ class SignedOutEmpty extends StatelessWidget {
   }
 }
 
+/// Loading skeleton: card-shaped placeholders approximating the tab layout,
+/// so first load doesn't flash a bare spinner in the middle of the screen.
+class SkeletonBox extends StatelessWidget {
+  const SkeletonBox({super.key, required this.height, this.width});
+  final double height;
+  final double? width;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      height: height,
+      width: width,
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.onSurface.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+      ),
+    );
+  }
+}
+
+/// Non-blocking banner shown above stale data when a refresh fails: the user
+/// keeps reading the last good snapshot and gets one inline retry affordance.
+class StaleErrorBanner extends StatelessWidget {
+  const StaleErrorBanner({super.key, required this.error, required this.onRetry});
+  final Object error;
+  final Future<void> Function() onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final message = error is ApiException && (error as ApiException).authExpired
+        ? '登录已过期，部分数据可能未更新'
+        : error is ApiException
+            ? '${(error as ApiException).message}，以下为上次成功的数据'
+            : '刷新失败，以下为上次成功的数据';
+    return Material(
+      color: theme.colorScheme.errorContainer,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Row(
+          children: [
+            Icon(Icons.cloud_off_outlined,
+                size: 20, color: theme.colorScheme.onErrorContainer),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onErrorContainer),
+              ),
+            ),
+            TextButton(
+              onPressed: onRetry,
+              child: Text('重试',
+                  style: TextStyle(color: theme.colorScheme.onErrorContainer)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ErrorRetryView extends StatelessWidget {
   const ErrorRetryView({
     super.key,
