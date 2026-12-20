@@ -32,20 +32,8 @@ class _TodayScreenState extends State<TodayScreen> {
   @override
   void initState() {
     super.initState();
-    _loadCacheFirst();
-    widget.controller.addListener(_onSessionChanged);
-  }
-
-  /// Cold start: paint the last cached snapshot immediately, then refresh.
-  Future<void> _loadCacheFirst() async {
-    if (!widget.controller.signedIn) return;
-    final cached = await widget.controller.api.loadCachedSummary();
-    if (!mounted || cached == null || _today != null) return;
-    setState(() {
-      _today = cached.$1;
-      _staleNote = '离线数据 · ${DateTime.fromMillisecondsSinceEpoch(cached.$2).toString().substring(5, 16)}';
-    });
     _load();
+    widget.controller.addListener(_onSessionChanged);
   }
 
   @override
@@ -74,6 +62,20 @@ class _TodayScreenState extends State<TodayScreen> {
     });
     try {
       final api = widget.controller.api;
+      // Cold start / first load with an empty screen: paint the last cached
+      // snapshot immediately (offline note), then refresh over the network.
+      // (Done inside _load, not initState: boot() completes async, so
+      // signedIn is still false when initState runs.)
+      if (_today == null) {
+        final cached = await api.loadCachedSummary();
+        if (cached != null && mounted) {
+          setState(() {
+            _today = cached.$1;
+            _staleNote =
+                '离线数据 · ${DateTime.fromMillisecondsSinceEpoch(cached.$2).toString().substring(5, 16)}';
+          });
+        }
+      }
       final today = api.today();
       final results = await Future.wait([
         api.fetchSummary(from: today, to: today),
