@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../api.dart';
 import '../format.dart';
 import '../main.dart';
 import '../models.dart';
@@ -73,6 +74,13 @@ class _TodayScreenState extends State<TodayScreen> {
       _publishWidgetSnapshot(results[0] as UsageSummary);
     } catch (e) {
       if (!mounted) return;
+      final expired = e is ApiException && e.authExpired;
+      // Background/auto-refresh failure with data already on screen: keep the
+      // stale snapshot instead of blanking the tab into a full error page.
+      if (_today != null && !expired) {
+        setState(() => _loading = false);
+        return;
+      }
       setState(() {
         _error = e;
         _loading = false;

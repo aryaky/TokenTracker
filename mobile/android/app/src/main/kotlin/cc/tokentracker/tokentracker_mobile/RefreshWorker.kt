@@ -57,7 +57,11 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
             if (official) "$OFFICIAL_FUNCTIONS_BASE/$slug?$query" else "$apiBase/functions/$slug?$query"
         var fetched = get(functionsUrl, anonKey, access)
         if (fetched.first == 404 && official) {
-            fetched = get("$apiBase/functions/$slug?$query", anonKey, access) // legacy fallback
+            // Cloudflare mirror missing the edge → legacy InsForge fallbacks.
+            fetched = get("$LEGACY_INSFORGE_FUNCTIONS_BASE/$slug?$query", anonKey, access)
+            if (fetched.first == 404) {
+                fetched = get("$LEGACY_INSFORGE_BASE/functions/$slug?$query", anonKey, access)
+            }
         }
         if (fetched.first == 401) {
             val refreshed = refreshToken(prefs, apiBase, anonKey)
@@ -217,9 +221,12 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
         private const val KEY_SNAPSHOT = "flutter.widget.snapshot"
         private const val KEY_LAST_RUN = "flutter.widget.last_run"
 
-        // Mirror lib/api.dart constants.
-        private const val OFFICIAL_API_BASE = "https://srctyff5.us-east.insforge.app"
-        private const val OFFICIAL_FUNCTIONS_BASE = "https://srctyff5.function2.insforge.app"
+        // Mirror lib/api.dart constants: Cloudflare mirror is the official
+        // primary since v1.5.29; the InsForge instance remains the 404 fallback.
+        private const val OFFICIAL_API_BASE = "https://api.tokentracker.cc"
+        private const val OFFICIAL_FUNCTIONS_BASE = "https://api.tokentracker.cc"
+        private const val LEGACY_INSFORGE_BASE = "https://srctyff5.us-east.insforge.app"
+        private const val LEGACY_INSFORGE_FUNCTIONS_BASE = "https://srctyff5.function2.insforge.app"
         private const val OFFICIAL_ANON_KEY =
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3OC0xMjM0LTU2NzgtOTBhYi1jZGVmMTIzNDU2NzgiLCJlbWFpbCI6ImFub25AaW5zZm9yZ2UuY29tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODExNDU5NDd9.T0auta_IrVIh0uXW1bob5QSnzvsnJmN28r5XkSGEuQY"
 

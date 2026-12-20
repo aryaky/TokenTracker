@@ -124,10 +124,12 @@ void main() {
   });
 
   group('backend URL routing', () {
-    test('official instance routes functions to dedicated origin', () {
+    test('official backend routes functions to the Cloudflare mirror', () {
       final c = ApiConfig();
       expect(c.functionsUrl('tokentracker-account-summary'),
-          'https://srctyff5.function2.insforge.app/tokentracker-account-summary');
+          'https://api.tokentracker.cc/tokentracker-account-summary');
+      expect(c.authUrl('/api/auth/refresh'),
+          'https://api.tokentracker.cc/api/auth/refresh');
     });
     test('custom backend keeps /functions/ prefix', () {
       final c = ApiConfig(base: 'https://my.vps:7680/', anonKey: 'k');

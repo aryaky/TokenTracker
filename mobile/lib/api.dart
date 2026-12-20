@@ -9,11 +9,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 
 /// Backend layout shared with dashboard/CLI (see dashboard/src/lib/function-url.ts
-/// and insforge-deployment-config.mjs): the official InsForge instance serves
-/// edge functions on a dedicated functions origin; custom/self-hosted
-/// deployments serve them under `<base>/functions/<slug>`.
-const String kOfficialApiBase = 'https://srctyff5.us-east.insforge.app';
-const String kOfficialFunctionsBase = 'https://srctyff5.function2.insforge.app';
+/// and insforge-deployment-config.mjs): since v1.5.29 the official account /
+/// leaderboard reads are served by the Cloudflare mirror, which also relays
+/// `/api/auth/*` — one origin for everything. The legacy InsForge instance +
+/// functions origin are kept only as a fallback for old deployments.
+/// Custom/self-hosted deployments serve functions under `<base>/functions/<slug>`.
+const String kOfficialApiBase = 'https://api.tokentracker.cc';
+const String kOfficialFunctionsBase = 'https://api.tokentracker.cc';
+const String kLegacyInsforgeBase = 'https://srctyff5.us-east.insforge.app';
+const String kLegacyInsforgeFunctionsBase = 'https://srctyff5.function2.insforge.app';
 
 /// Public anon key shipped in the web bundle (insforge-config.ts) — safe to
 /// ship in clients; it is a role=anon JWT.
@@ -380,8 +384,14 @@ class TokenTrackerApi {
 
     var res = await send(access);
     if (res.statusCode == 404 && config.isOfficial) {
-      // Legacy fallback from function-url.ts: functions origin 404 → instance.
-      final legacy = Uri.parse('$kOfficialApiBase/functions/$slug')
+      // Cloudflare mirror missing this edge → fall back to the legacy InsForge
+      // functions origin, then the instance path (function-url.ts semantics).
+      final legacy = Uri.parse('$kLegacyInsforgeFunctionsBase/$slug')
+          .replace(queryParameters: params);
+      res = await _client.get(legacy, headers: _baseHeaders(accessToken: access));
+    }
+    if (res.statusCode == 404 && config.isOfficial) {
+      final legacy = Uri.parse('$kLegacyInsforgeBase/functions/$slug')
           .replace(queryParameters: params);
       res = await _client.get(legacy, headers: _baseHeaders(accessToken: access));
     }
