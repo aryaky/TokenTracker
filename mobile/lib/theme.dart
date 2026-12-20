@@ -35,6 +35,10 @@ ThemeData buildTheme(Brightness brightness) {
     onSurface: isDark ? const Color(0xFFE7EBE9) : const Color(0xFF1C2420),
     error: TTColors.error,
     onError: TTColors.baseWhite,
+    // Error banner container (refresh-failure strip). The hand-built scheme
+    // has no default that adapts to brightness, so define both.
+    errorContainer: isDark ? const Color(0xFF3B1D1D) : const Color(0xFFFDE7E7),
+    onErrorContainer: isDark ? const Color(0xFFF2C4C4) : const Color(0xFF7A1F1F),
   );
   return ThemeData(
     useMaterial3: true,

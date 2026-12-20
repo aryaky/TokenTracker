@@ -238,6 +238,76 @@ void main() {
     });
   });
 
+  group('offline summary cache + account switching', () {
+    final futureExp =
+        (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 3600;
+
+    test('fetchSummary caches; loadCachedSummary restores cold start',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = MockClient((req) async {
+        if (req.url.path == '/tokentracker-account-summary') {
+          return http.Response('{"totals":{"total_tokens":42},"to":"2026-12-20"}', 200);
+        }
+        return http.Response('nf', 404);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+          makeJwt({'sub': 'u1', 'exp': futureExp}), 'r0');
+      await api.fetchSummary(from: '2026-12-20', to: '2026-12-20');
+
+      // Fresh client (simulated relaunch): cache restores the snapshot.
+      final api2 = TokenTrackerApi(config: ApiConfig(), client: MockClient((_) async => http.Response('nf', 404)));
+      final cached = await api2.loadCachedSummary();
+      expect(cached, isNotNull);
+      expect(cached!.$1.totals.totalTokens, 42);
+      expect(cached.$2, greaterThan(0));
+
+      await api2.clearSummaryCache();
+      expect(await api2.loadCachedSummary(), isNull);
+    });
+
+    test('signOut clears the summary cache', () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = MockClient((req) async {
+        if (req.url.path == '/tokentracker-account-summary') {
+          return http.Response('{"totals":{"total_tokens":7}}', 200);
+        }
+        return http.Response('nf', 404);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+          makeJwt({'sub': 'u1', 'exp': futureExp}), 'r0');
+      await api.fetchSummary(from: '2026-12-20', to: '2026-12-20');
+      expect(await api.loadCachedSummary(), isNotNull);
+      await api.signOut();
+      expect(await api.loadCachedSummary(), isNull);
+    });
+
+    test('second account is remembered; switching restores its session',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final jwtA = makeJwt({'sub': 'u1', 'email': 'a@x.com', 'exp': futureExp});
+      final jwtB = makeJwt({'sub': 'u2', 'email': 'b@x.com', 'exp': futureExp});
+      final client = MockClient((_) async => http.Response('nf', 404));
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(jwtA, 'r1');
+      await api.signInWithTokensForTest(jwtB, 'r2');
+      expect(api.rawSavedAccounts.map((a) => a['userId']), containsAll(['u1', 'u2']));
+
+      // u1's entry keeps its token; switching back restores it.
+      final api2 = TokenTrackerApi(config: ApiConfig(), client: client);
+      expect(await api2.switchAccount('u1'), isTrue);
+      expect(api2.session?.userId, 'u1');
+
+      // Unknown account fails cleanly.
+      expect(await api2.switchAccount('u9'), isFalse);
+
+      await api2.forgetAccount('u2');
+      expect(api2.rawSavedAccounts.map((a) => a['userId']), isNot(contains('u2')));
+    });
+  });
+
   oauthTests(makeJwt);
   refreshIntervalTests();
 }

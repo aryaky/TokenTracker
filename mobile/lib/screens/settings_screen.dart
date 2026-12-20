@@ -80,6 +80,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Saved-account rows: tap to switch without re-auth, swipe-free long-press
+  /// to forget. Shown for both signed-in (other accounts) and signed-out
+  /// states, so logging out of one account doesn't hide the others.
+  List<Widget> _accountSwitchCards() {
+    final current = widget.controller.api.session?.userId;
+    final accounts = <({String userId, String label})>[
+      for (final a in widget.controller.savedAccounts)
+        if (a['userId'] is String && a['userId'] != current)
+          (
+            userId: a['userId'] as String,
+            label: '${a['email'] ?? '${(a['userId'] as String).substring(0, 8)}…'}',
+          ),
+    ];
+    if (accounts.isEmpty) return const [];
+    final theme = Theme.of(context);
+    return [
+      const SizedBox(height: 8),
+      Text('此设备上的其他账号',
+          style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600)),
+      const SizedBox(height: 4),
+      for (final a in accounts)
+        Card(
+          child: ListTile(
+            dense: true,
+            title: Text(a.label, style: const TextStyle(fontSize: 13)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: _busy ? null : () => _switchAccount(a.userId),
+                  child: const Text('切换'),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  tooltip: '移除此账号',
+                  onPressed: () async {
+                    await widget.controller.forgetAccount(a.userId);
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+    ];
+  }
+
+  Future<void> _switchAccount(String userId) async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    final ok = await widget.controller.switchAccount(userId);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() => _message = '该账号登录已过期，请重新登录');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final signedIn = widget.controller.signedIn;
@@ -104,6 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
+            ..._accountSwitchCards(),
           ] else ...[
             Text('登录',
                 style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),

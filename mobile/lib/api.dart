@@ -155,9 +155,88 @@ class TokenTrackerApi {
 
   static const _kAccess = 'tt.access';
   static const _kRefresh = 'tt.refresh';
+  static const _kAccounts = 'tt.accounts';
+
+  /// All accounts remembered on this device (includes the current one).
+  List<Map<String, dynamic>> get rawSavedAccounts => _savedAccounts;
+
+  List<Map<String, dynamic>> _savedAccounts = const [];
+
+  Future<void> _loadSavedAccounts(SharedPreferences prefs) async {
+    final raw = prefs.getString(_kAccounts);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final list = jsonDecode(raw) as List;
+      _savedAccounts = [
+        for (final e in list)
+          if (e is Map<String, dynamic> && e['userId'] is String) e,
+      ];
+    } catch (_) {}
+  }
+
+  Future<void> _persistSavedAccounts(SharedPreferences prefs) async {
+    await prefs.setString(_kAccounts, jsonEncode(_savedAccounts));
+  }
+
+  /// Upserts the current session into the saved-accounts list, replacing the
+  /// stale entry for the same user (tokens rotate, emails may not).
+  Future<void> _rememberAccount() async {
+    final s = _session;
+    if (s == null || s.userId == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await _loadSavedAccounts(prefs);
+    _savedAccounts = [
+      for (final a in _savedAccounts)
+        if (a['userId'] != s.userId) a,
+      {
+        'userId': s.userId,
+        'email': _jwtClaim(s.accessToken, 'email'),
+        'accessToken': s.accessToken,
+        'refreshToken': s.refreshToken,
+      },
+    ];
+    await _persistSavedAccounts(prefs);
+  }
+
+  /// Switch to another saved account without re-authenticating. Returns false
+  /// when the stored session is gone or unusable even after a refresh attempt.
+  Future<bool> switchAccount(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await _loadSavedAccounts(prefs);
+    final entry = _savedAccounts.cast<Map<String, dynamic>?>()
+        .firstWhere((a) => a?['userId'] == userId, orElse: () => null);
+    if (entry == null) return false;
+    final access = entry['accessToken'];
+    if (access is! String || !isValidJwtShape(access)) return false;
+    _session = AuthTokens(
+      accessToken: access,
+      refreshToken: entry['refreshToken'] is String ? entry['refreshToken'] as String : null,
+      userId: userId,
+    );
+    await _persist();
+    await clearSummaryCache(); // old account's snapshot must not leak across
+    try {
+      await getAccessToken(); // refresh if expired; throws authExpired if dead
+    } on ApiException {
+      return false;
+    }
+    await _rememberAccount();
+    return true;
+  }
+
+  Future<void> forgetAccount(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await _loadSavedAccounts(prefs);
+    _savedAccounts = [
+      for (final a in _savedAccounts)
+        if (a['userId'] != userId) a,
+    ];
+    await _persistSavedAccounts(prefs);
+  }
 
   Future<void> restoreSession() async {
     final prefs = await SharedPreferences.getInstance();
+    await _loadSavedAccounts(prefs);
     final access = prefs.getString(_kAccess);
     if (access == null || access.isEmpty) return;
     final refresh = prefs.getString(_kRefresh);
@@ -183,6 +262,9 @@ class TokenTrackerApi {
     if (s.refreshToken != null) {
       await prefs.setString(_kRefresh, s.refreshToken!);
     }
+    // Keep the saved-accounts list in sync with every session write
+    // (sign-in, refresh rotation, account switch).
+    await _rememberAccount();
   }
 
   Future<void> signIn(String email, String password) async {
@@ -221,6 +303,7 @@ class TokenTrackerApi {
   Future<void> signOut() async {
     _session = null;
     await _persist();
+    await clearSummaryCache();
   }
 
   // --- GitHub OAuth (same server flow as dashboard/桌面: GET
@@ -501,7 +584,49 @@ class TokenTrackerApi {
       kUsageToAccountSlug['tokentracker-usage-summary']!,
       {'from': from, 'to': to, ...(await _tzParams())},
     );
-    return UsageSummary.fromJson(j);
+    final summary = UsageSummary.fromJson(j);
+    // Best-effort snapshot for cold starts: shown instantly next launch while
+    // the network refresh is in flight (stale is better than an empty screen).
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'cache.summary.${summary.to}',
+        jsonEncode({'at': DateTime.now().millisecondsSinceEpoch, 'json': j}),
+      );
+      // Keep only the freshest few day-keys.
+      for (final key in prefs.getKeys().where((k) => k.startsWith('cache.summary.')).toList()) {
+        if (key != 'cache.summary.${summary.to}') await prefs.remove(key);
+      }
+    } catch (_) {}
+    return summary;
+  }
+
+  /// Last cached summary (any day). Returns (summary, cachedAtMs) or null.
+  Future<(UsageSummary, int)?> loadCachedSummary() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys().where((k) => k.startsWith('cache.summary.')).toList()
+        ..sort();
+      if (keys.isEmpty) return null;
+      final raw = prefs.getString(keys.last);
+      if (raw == null) return null;
+      final wrapper = jsonDecode(raw) as Map<String, dynamic>;
+      final summary = UsageSummary.fromJson(wrapper['json'] as Map<String, dynamic>);
+      return (summary, (wrapper['at'] as num).toInt());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Drops the snapshot after a sign-out so the next user never sees the
+  /// previous account's numbers.
+  Future<void> clearSummaryCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys().where((k) => k.startsWith('cache.summary.'))) {
+        await prefs.remove(key);
+      }
+    } catch (_) {}
   }
 
   Future<List<DailyEntry>> fetchDaily({required String from, required String to}) async {

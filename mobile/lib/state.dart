@@ -236,4 +236,19 @@ class AppController extends ChangeNotifier {
     await _applyBackgroundSchedule(); // signed out → cancel background refresh
     _notify();
   }
+
+  /// Saved accounts (with tokens) remembered on this device.
+  List<Map<String, dynamic>> get savedAccounts => _api.rawSavedAccounts;
+
+  Future<bool> switchAccount(String userId) async {
+    final ok = await _api.switchAccount(userId);
+    if (ok) await _afterSignIn();
+    _notify();
+    return ok;
+  }
+
+  Future<void> forgetAccount(String userId) async {
+    await _api.forgetAccount(userId);
+    _notify();
+  }
 }

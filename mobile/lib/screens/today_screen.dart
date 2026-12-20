@@ -27,12 +27,25 @@ class _TodayScreenState extends State<TodayScreen> {
   ModelBreakdown? _breakdown;
   Object? _error;
   bool _loading = false;
+  String? _staleNote;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _loadCacheFirst();
     widget.controller.addListener(_onSessionChanged);
+  }
+
+  /// Cold start: paint the last cached snapshot immediately, then refresh.
+  Future<void> _loadCacheFirst() async {
+    if (!widget.controller.signedIn) return;
+    final cached = await widget.controller.api.loadCachedSummary();
+    if (!mounted || cached == null || _today != null) return;
+    setState(() {
+      _today = cached.$1;
+      _staleNote = '离线数据 · ${DateTime.fromMillisecondsSinceEpoch(cached.$2).toString().substring(5, 16)}';
+    });
+    _load();
   }
 
   @override
@@ -51,6 +64,7 @@ class _TodayScreenState extends State<TodayScreen> {
         _today = null;
         _breakdown = null;
         _error = null;
+        _staleNote = null;
       });
       return;
     }
@@ -70,6 +84,7 @@ class _TodayScreenState extends State<TodayScreen> {
         _today = results[0] as UsageSummary;
         _breakdown = results[1] as ModelBreakdown;
         _loading = false;
+        _staleNote = null;
       });
       _publishWidgetSnapshot(results[0] as UsageSummary);
     } catch (e) {
@@ -164,6 +179,18 @@ class _TodayScreenState extends State<TodayScreen> {
           if (_error != null) ...[
             StaleErrorBanner(error: _error!, onRetry: _load),
             const SizedBox(height: 12),
+          ],
+          if (_staleNote != null) ...[
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 8),
+              child: Text(
+                _staleNote!,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: Theme.of(context).colorScheme.primary),
+              ),
+            ),
           ],
           _heroMetrics(context, totals),
           const SizedBox(height: 12),
