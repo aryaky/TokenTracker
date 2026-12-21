@@ -183,6 +183,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               Text(_message!, style: TextStyle(color: theme.colorScheme.error)),
             ],
             const SizedBox(height: 16),
+            ..._accountSwitchCards(),
             Text('或使用邮箱密码',
                 style: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),

@@ -388,7 +388,29 @@ class TokenTrackerApi {
     return _refresh();
   }
 
-  Future<String?> _refresh() async {
+  // Single-flight refresh (mirrors cloud-account.js mintInflight): a tab fires
+  // several account reads at once; without this they all POST /api/auth/refresh
+  // with the SAME refresh token, the backend rotates it, and the losers 401 →
+  // signOut() falsely logs the user out even though one refresh succeeded.
+  // Found on a real RedMagic phone: data loaded but the UI showed "登录已过期".
+  Completer<String?>? _refreshFlight;
+
+  Future<String?> _refresh() {
+    final flight = _refreshFlight;
+    if (flight != null) return flight.future;
+    final c = Completer<String?>();
+    _refreshFlight = c;
+    _doRefresh().then((v) {
+      _refreshFlight = null;
+      c.complete(v);
+    }, onError: (Object e, StackTrace st) {
+      _refreshFlight = null;
+      c.completeError(e, st);
+    });
+    return c.future;
+  }
+
+  Future<String?> _doRefresh() async {
     final s = _session;
     final refresh = s?.refreshToken;
     if (refresh == null || refresh.isEmpty) {

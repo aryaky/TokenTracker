@@ -207,6 +207,32 @@ void main() {
       expect(api.session, isNull); // signed out → empty-state guidance next
     });
 
+    test('concurrent reads trigger exactly ONE refresh (single-flight)',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      var refreshCalls = 0;
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/auth/refresh') {
+          refreshCalls++;
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          return http.Response(
+              jsonEncode({'accessToken': freshJwt, 'refreshToken': 'r1'}), 200);
+        }
+        return http.Response('{"totals":{"total_tokens":3}}', 200);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+          makeJwt({'sub': 'u1', 'exp': expiredExp}), 'r0');
+      // A tab fires summary + breakdown together on an expired token.
+      final results = await Future.wait([
+        api.fetchSummary(from: '2026-12-21', to: '2026-12-21'),
+        api.fetchModelBreakdown(from: '2026-12-21', to: '2026-12-21'),
+      ]);
+      expect(results, hasLength(2));
+      expect(refreshCalls, 1); // rotation burned once; no false sign-out
+      expect(api.session, isNotNull);
+    });
+
     test('401 from edge with a valid-looking token refreshes once and retries',
         () async {
       SharedPreferences.setMockInitialValues({});
