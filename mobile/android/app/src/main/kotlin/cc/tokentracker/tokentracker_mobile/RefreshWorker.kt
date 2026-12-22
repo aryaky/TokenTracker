@@ -131,14 +131,33 @@ class RefreshWorker(context: Context, params: WorkerParameters) : Worker(context
         apiBase: String,
         anonKey: String,
     ): String? {
-        val rt = prefs.getString(KEY_REFRESH, null) ?: return null
-        val (code, body) = request(
+        var rt = prefs.getString(KEY_REFRESH, null) ?: return null
+        val url = "$apiBase/api/auth/refresh?client_type=mobile"
+        var attempt = request(
             "POST",
-            "$apiBase/api/auth/refresh?client_type=mobile",
+            url,
             anonKey,
             null,
             JSONObject().put("refresh_token", rt).toString(),
         )
+        if (attempt.first == 401) {
+            // The foreground app (same 15/30min cadence, or a manual pull)
+            // may have rotated the refresh token first — re-read prefs once
+            // and retry before marking the session dead, mirroring the
+            // retry in lib/api.dart's _doRefresh.
+            val refreshed = prefs.getString(KEY_REFRESH, null)
+            if (!refreshed.isNullOrEmpty() && refreshed != rt) {
+                rt = refreshed
+                attempt = request(
+                    "POST",
+                    url,
+                    anonKey,
+                    null,
+                    JSONObject().put("refresh_token", rt).toString(),
+                )
+            }
+        }
+        val (code, body) = attempt
         if (code !in 200..299) return null
         return try {
             val json = JSONObject(body)
