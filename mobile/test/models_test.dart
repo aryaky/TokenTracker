@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:tokentracker_mobile/api.dart';
 import 'package:tokentracker_mobile/format.dart';
 import 'package:tokentracker_mobile/models.dart';
@@ -257,6 +258,39 @@ void main() {
       final s = await api.fetchSummary(from: '2026-12-22', to: '2026-12-22');
       expect(s.totals.totalTokens, 5);
       expect(used, ['r0', 'r1']); // one retry with the persisted value
+      expect(api.session, isNotNull); // no false sign-out
+      final after = await SharedPreferences.getInstance();
+      expect(after.getString('tt.refresh'), 'r2'); // chain kept alive
+    });
+
+    test('worker writes prefs natively: 401 retry must reload past the cache',
+        () async {
+      // Real-device root cause (RedMagic): RefreshWorker commits the rotated
+      // token straight to the SharedPreferences XML, bypassing the plugin —
+      // getString() on the cached instance returns the app's OWN stale value,
+      // the retry short-circuits and the session is signed out anyway.
+      SharedPreferences.setMockInitialValues({});
+      final used = <String>[];
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/auth/refresh') {
+          final rt = (jsonDecode(req.body) as Map)['refresh_token'];
+          used.add('$rt');
+          if (rt == 'r0') return http.Response('{"error":"Invalid session"}', 401);
+          return http.Response(
+              jsonEncode({'accessToken': freshJwt, 'refreshToken': 'r2'}), 200);
+        }
+        return http.Response('{"totals":{"total_tokens":5}}', 200);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+          makeJwt({'sub': 'u1', 'exp': expiredExp}), 'r0');
+      // RefreshWorker's native commit(): the store changes, the plugin cache
+      // (what the app reads without reload) does NOT.
+      await SharedPreferencesStorePlatform.instance
+          .setValue('String', 'flutter.tt.refresh', 'r1');
+      final s = await api.fetchSummary(from: '2026-12-22', to: '2026-12-22');
+      expect(s.totals.totalTokens, 5);
+      expect(used, ['r0', 'r1']); // reload() surfaced the worker's rotation
       expect(api.session, isNotNull); // no false sign-out
       final after = await SharedPreferences.getInstance();
       expect(after.getString('tt.refresh'), 'r2'); // chain kept alive

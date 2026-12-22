@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -430,8 +431,8 @@ class TokenTrackerApi {
       throw ApiException('网络不可用，登录续期失败');
     }
     if (res.statusCode < 200 || res.statusCode > 299) {
-      // Cross-process rotation: the background RefreshWorker may have rotated
-      // the refresh token and commit()ed the new value to prefs before our
+      // Rotation race: the background RefreshWorker may have rotated the
+      // refresh token and commit()ed the new value to prefs before our
       // request landed — the server then rejects our stale in-memory copy.
       // Re-read the persisted token once and retry before declaring death.
       // (Access tokens live 15m on the official backend, so a foreground
@@ -439,8 +440,17 @@ class TokenTrackerApi {
       if (res.statusCode == 401) {
         try {
           final prefs = await SharedPreferences.getInstance();
+          // The plugin never learns about writes made outside it: RefreshWorker
+          // commits straight to the SharedPreferences XML, and the Dart-side
+          // cache still holds our own old copy — getString without reload()
+          // reads THAT (found on a real RedMagic phone: the 401 retry saw the
+          // stale value and signed the session out anyway).
+          await prefs.reload();
           final persisted = prefs.getString(_kRefresh);
           if (persisted != null && persisted.isNotEmpty && persisted != refresh) {
+            if (kDebugMode) {
+              debugPrint('[auth] refresh 401 with stale token, retrying with the worker-rotated one');
+            }
             refresh = persisted;
             try {
               res = await send(refresh);
