@@ -233,6 +233,35 @@ void main() {
       expect(api.session, isNotNull);
     });
 
+    test('stale in-memory refresh (worker rotated it in prefs) retries once',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final used = <String>[];
+      final client = MockClient((req) async {
+        if (req.url.path == '/api/auth/refresh') {
+          final rt = (jsonDecode(req.body) as Map)['refresh_token'];
+          used.add('$rt');
+          // The background worker rotated r0→r1 in prefs; server rejects r0.
+          if (rt == 'r0') return http.Response('{"error":"Invalid session"}', 401);
+          return http.Response(
+              jsonEncode({'accessToken': freshJwt, 'refreshToken': 'r2'}), 200);
+        }
+        return http.Response('{"totals":{"total_tokens":5}}', 200);
+      });
+      final api = TokenTrackerApi(config: ApiConfig(), client: client);
+      await api.signInWithTokensForTest(
+          makeJwt({'sub': 'u1', 'exp': expiredExp}), 'r0');
+      // Simulate RefreshWorker committing the rotated token to prefs.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('tt.refresh', 'r1');
+      final s = await api.fetchSummary(from: '2026-12-22', to: '2026-12-22');
+      expect(s.totals.totalTokens, 5);
+      expect(used, ['r0', 'r1']); // one retry with the persisted value
+      expect(api.session, isNotNull); // no false sign-out
+      final after = await SharedPreferences.getInstance();
+      expect(after.getString('tt.refresh'), 'r2'); // chain kept alive
+    });
+
     test('401 from edge with a valid-looking token refreshes once and retries',
         () async {
       SharedPreferences.setMockInitialValues({});

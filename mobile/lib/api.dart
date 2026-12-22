@@ -412,26 +412,51 @@ class TokenTrackerApi {
 
   Future<String?> _doRefresh() async {
     final s = _session;
-    final refresh = s?.refreshToken;
+    var refresh = s?.refreshToken;
     if (refresh == null || refresh.isEmpty) {
       await signOut();
       throw ApiException('登录已过期，请重新登录', statusCode: 401, authExpired: true);
     }
+    Future<http.Response> send(String rt) => _client.post(
+          Uri.parse(config.authUrl('/api/auth/refresh?client_type=mobile')),
+          headers: _baseHeaders(includeContentType: true),
+          body: jsonEncode({'refresh_token': rt}),
+        ).timeout(kHttpTimeout);
     http.Response res;
     try {
-      res = await _client.post(
-        Uri.parse(config.authUrl('/api/auth/refresh?client_type=mobile')),
-        headers: _baseHeaders(includeContentType: true),
-        body: jsonEncode({'refresh_token': refresh}),
-      ).timeout(kHttpTimeout);
+      res = await send(refresh);
     } catch (_) {
       // Transient network failure: keep the session, do not sign the user out.
       throw ApiException('网络不可用，登录续期失败');
     }
     if (res.statusCode < 200 || res.statusCode > 299) {
-      await signOut();
-      throw ApiException('登录已过期，请重新登录',
-          statusCode: res.statusCode, authExpired: true);
+      // Cross-process rotation: the background RefreshWorker may have rotated
+      // the refresh token and commit()ed the new value to prefs before our
+      // request landed — the server then rejects our stale in-memory copy.
+      // Re-read the persisted token once and retry before declaring death.
+      // (Access tokens live 15m on the official backend, so a foreground
+      // refresh and a 15–30min worker frequently race.)
+      if (res.statusCode == 401) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final persisted = prefs.getString(_kRefresh);
+          if (persisted != null && persisted.isNotEmpty && persisted != refresh) {
+            refresh = persisted;
+            try {
+              res = await send(refresh);
+            } catch (_) {
+              throw ApiException('网络不可用，登录续期失败');
+            }
+          }
+        } on ApiException {
+          rethrow;
+        }
+      }
+      if (res.statusCode < 200 || res.statusCode > 299) {
+        await signOut();
+        throw ApiException('登录已过期，请重新登录',
+            statusCode: res.statusCode, authExpired: true);
+      }
     }
     final data = jsonDecode(res.body) as Map<String, dynamic>;
     final access = _pickStr(data, 'accessToken') ??
